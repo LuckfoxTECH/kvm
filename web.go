@@ -1228,14 +1228,20 @@ func checkBasicAuth(c *gin.Context) bool {
 	return true
 }
 
+func getBindAddress(listenPort int) string {
+	// Determine the binding address based on the config
+	bindAddress := fmt.Sprintf(":%d", listenPort) // Default to all interfaces
+	if config.LocalLoopbackOnly {
+		bindAddress = fmt.Sprintf("localhost:%d", listenPort) // Loopback only (both IPv4 and IPv6)
+	}
+	return bindAddress
+}
+
 func RunWebServer() {
 	r := setupRouter()
 
 	// Determine the binding address based on the config
-	bindAddress := ":80" // Default to all interfaces
-	if config.LocalLoopbackOnly {
-		bindAddress = "localhost:80" // Loopback only (both IPv4 and IPv6)
-	}
+	bindAddress := getBindAddress(80) // default port
 
 	logger.Info().Str("bindAddress", bindAddress).Bool("loopbackOnly", config.LocalLoopbackOnly).Msg("Starting web server")
 	err := r.Run(bindAddress)
