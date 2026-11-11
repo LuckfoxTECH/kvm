@@ -2,7 +2,9 @@ import React from "react";
 import { useReactAt } from "i18n-auto-extractor/react";
 import Hdml2SVG from "@assets/second/hdml2.svg?react";
 import HdmlSVG from "@assets/second/hdml.svg?react";
+import SuaXinSvg from "@assets/second/shuaxin.svg?react";
 
+import { useHdmiReconnect } from "@/hooks/useHdmiReconnect";
 import { useVideoStore } from "@/hooks/stores";
 import type { VideoState } from "@/hooks/stores";
 import { StatusPanel, StatusPanelRow } from "@/layout/core/bar_bottom/StatusPanel";
@@ -47,6 +49,7 @@ export default function HdmiStatusPanel({
   liveFps,
 }: HdmiStatusPanelProps) {
   const { $at } = useReactAt();
+  const { reconnect, reconnecting } = useHdmiReconnect();
 
   const connected = hdmiState === "ready";
   const fps = (liveFps && liveFps > 0 ? liveFps : inputFps) || 0;
@@ -63,6 +66,20 @@ export default function HdmiStatusPanel({
       badge={{ text: $at(STATE_LABEL[hdmiState]), tone: STATE_TONE[hdmiState] }}
       minWidth={240}
     >
+      {/* A driver-level replug, for sources that stay dark until the bridge
+          sees a fresh hotplug event - it sits above the timing rows because it
+          fixes the state those rows report. The icon trails the label and
+          inherits the row colour so it stays visible on light backgrounds. */}
+      <StatusPanelRow
+        label={reconnecting ? $at("Reinitializing HDMI...") : $at("Reinitialize HDMI")}
+        value={
+          <SuaXinSvg
+            className={`w-[14px] h-[14px]${reconnecting ? " animate-spin" : ""}`}
+          />
+        }
+        onClick={reconnecting ? undefined : reconnect}
+        dim={reconnecting}
+      />
       <StatusPanelRow label={$at("Resolution")} value={resolution} />
       <StatusPanelRow label={$at("Framerate")} value={framerate} />
     </StatusPanel>

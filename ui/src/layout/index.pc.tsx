@@ -31,6 +31,7 @@ import {
   BacklightSettings,
  useVpnStore } from "@/hooks/stores";
 import { applyVideoInputState, type VideoInputStatePayload } from "@/hooks/videoInputState";
+import { registerVideoReconnect } from "@/hooks/videoSession";
 import { JsonRpcRequest, useJsonRpc, resetHttpSessionId } from "@/hooks/useJsonRpc";
 import { doRpcHidHandshake } from "@/hooks/useHidRpc";
 import { DEVICE_API } from "@/ui.config";
@@ -678,6 +679,13 @@ export default function PCHome() {
     setTransceiver,
     setAudioTransceiver,
   ]);
+
+  // The HDMI status panel lives in the bottom bar, a sibling tree, so it
+  // restarts the video session through this registry instead of a prop chain.
+  useEffect(() => {
+    registerVideoReconnect(setupPeerConnection);
+    return () => registerVideoReconnect(null);
+  }, [setupPeerConnection]);
 
   useEffect(() => {
     if (peerConnectionState === "failed") {

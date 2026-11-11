@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -463,17 +464,39 @@ func rpcGetDefaultEDID() (string, error) {
 	return defaultEdidHex, nil
 }
 
+// The hdmi-to-csi bridge drivers expose their force_hpd module parameter under
+// their own module name. A board carries only one of the two bridges, so every
+// node that exists is written and none of them is treated as mandatory.
+var forceHpdNodes = []string{
+	"/sys/module/tc35874x/parameters/force_hpd",
+	"/sys/module/rk628_csi/parameters/force_hpd",
+}
+
 func rpcSetForceHpd(forceHpd bool) error {
 	forceHpdValue := 0
 	if forceHpd {
 		forceHpdValue = 1
 	}
 
-	forceHpdPath := "/sys/module/tc35874x/parameters/force_hpd"
-	err := os.WriteFile(forceHpdPath, []byte(fmt.Sprintf("%d\n", forceHpdValue)), 0644)
-	if err != nil {
-		logger.Error().Err(err).Bool("force_hpd", forceHpd).Msg("Failed to set force_hpd parameter")
-		return fmt.Errorf("failed to set force_hpd parameter: %w", err)
+	applied := 0
+	for _, node := range forceHpdNodes {
+		if _, err := os.Stat(node); err != nil {
+			continue
+		}
+
+		if err := os.WriteFile(node, []byte(fmt.Sprintf("%d\n", forceHpdValue)), 0644); err != nil {
+			logger.Error().Err(err).Bool("force_hpd", forceHpd).Str("node", node).
+				Msg("Failed to set force_hpd parameter")
+			continue
+		}
+
+		logger.Info().Str("node", node).Msg("force_hpd parameter applied")
+		applied++
+	}
+
+	if applied == 0 {
+		logger.Error().Bool("force_hpd", forceHpd).Msg("No force_hpd parameter found")
+		return errors.New("failed to set force_hpd parameter: no supported hdmi bridge driver found")
 	}
 
 	logger.Info().Bool("force_hpd", forceHpd).Msg("Force HPD setting applied")
@@ -487,25 +510,71 @@ func rpcSetForceHpd(forceHpd bool) error {
 }
 
 func rpcGetForceHpd() (bool, error) {
-	forceHpdPath := "/sys/module/tc35874x/parameters/force_hpd"
-	data, err := os.ReadFile(forceHpdPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return config.ForceHpd, nil
+	for _, node := range forceHpdNodes {
+		data, err := os.ReadFile(node)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				logger.Warn().Err(err).Str("node", node).Msg("Failed to read force_hpd parameter")
+			}
+			continue
 		}
-		logger.Error().Err(err).Msg("Failed to read force_hpd parameter")
-		return config.ForceHpd, fmt.Errorf("failed to read force_hpd parameter: %w", err)
-	}
 
-	forceHpdValue := strings.TrimSpace(string(data))
-	if forceHpdValue == "1" {
-		return true, nil
-	} else if forceHpdValue == "0" {
-		return false, nil
-	} else {
-		logger.Warn().Str("force_hpd_value", forceHpdValue).Msg("Unexpected force_hpd value, using config value")
+		forceHpdValue := strings.TrimSpace(string(data))
+		switch forceHpdValue {
+		case "1":
+			return true, nil
+		case "0":
+			return false, nil
+		}
+
+		logger.Warn().Str("node", node).Str("force_hpd_value", forceHpdValue).
+			Msg("Unexpected force_hpd value, using config value")
 		return config.ForceHpd, nil
 	}
+
+	return config.ForceHpd, nil
+}
+
+// The hdmi-to-csi bridge drivers expose a write-only "replug" node that
+// emulates an unplug/plug cycle inside the driver: HPD is dropped, the stale
+// link state is thrown away and the phy/csi path is reprogrammed. Boards with
+// only one of the two bridges end up with exactly one match, and a board whose
+// driver predates the node matches nothing.
+var hdmiReplugNodes = []string{
+	"/sys/bus/i2c/devices/*/replug",
+	"/sys/kernel/debug/rk628/*/replug",
+}
+
+type HdmiReconnectResult struct {
+	Triggered int      `json:"triggered"`
+	Nodes     []string `json:"nodes"`
+}
+
+func rpcReconnectHdmi() (*HdmiReconnectResult, error) {
+	result := &HdmiReconnectResult{Nodes: []string{}}
+
+	for _, pattern := range hdmiReplugNodes {
+		matches, err := filepath.Glob(pattern)
+		if err != nil {
+			continue
+		}
+		for _, node := range matches {
+			if err := os.WriteFile(node, []byte("1"), 0644); err != nil {
+				logger.Warn().Err(err).Str("node", node).Msg("hdmi replug trigger failed")
+				continue
+			}
+
+			logger.Info().Str("node", node).Msg("hdmi replug triggered")
+			result.Nodes = append(result.Nodes, node)
+			result.Triggered++
+		}
+	}
+
+	if result.Triggered == 0 {
+		return result, errors.New("no hdmi replug node found, the hdmi bridge driver does not support it")
+	}
+
+	return result, nil
 }
 
 func rpcGetLocalUpdateStatus() (*LocalMetadata, error) {
@@ -2361,6 +2430,7 @@ var rpcHandlers = map[string]RPCHandler{
 	"setEDID":                  {Func: rpcSetEDID, Params: []string{"edid"}},
 	"setForceHpd":              {Func: rpcSetForceHpd, Params: []string{"forceHpd"}},
 	"getForceHpd":              {Func: rpcGetForceHpd},
+	"reconnectHdmi":            {Func: rpcReconnectHdmi},
 	"getLocalUpdateStatus":     {Func: rpcGetLocalUpdateStatus},
 	"getUpdateStatus":          {Func: rpcGetUpdateStatus},
 	"getSelfSignatureStatus":   {Func: rpcGetSelfSignatureStatus},
