@@ -36,6 +36,7 @@ import UsbDrawerPanel from "@/layout/core/bar_bottom/UsbDrawerPanel";
 import NetworkSVG from "@assets/second/network.svg?react";
 import HdmiStatusPanel from "@/layout/core/bar_bottom/HdmiStatusPanel";
 import { useJsonRpc } from "@/hooks/useJsonRpc";
+import { isUsbUsable } from "@/hooks/usbState";
 import { dark_bg2_style, selected_bt_bg } from "@/layout/theme_color";
 import { useThemeSettings } from "@routes/login_page/useLocalAuth";
 import VolumeControl from "@components/VolumeControl";
@@ -60,7 +61,7 @@ export default function BottomBarPC() {
   // Emulation off means the gadget is deliberately stopped: the bar shows it in
   // the warning colour rather than as a healthy green link.
   const usbEmulationEnabled = useHidStore(state => state.usbEmulationEnabled);
-  const usbActive = usbEmulationEnabled && usbState === "configured";
+  const usbActive = usbEmulationEnabled && isUsbUsable(usbState);
   const hdmiState = useVideoStore(state => state.hdmiState);
   const inputWidth = useVideoStore(state => state.inputWidth);
   const inputHeight = useVideoStore(state => state.inputHeight);

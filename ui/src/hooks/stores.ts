@@ -763,7 +763,19 @@ export interface HidState {
   isPasteModeEnabled: boolean;
   setPasteModeEnabled: (enabled: boolean) => void;
 
-  usbState: "configured" | "attached" | "not attached" | "suspended" | "addressed" | "default";
+  // Full list of UDC states rendered by usb_state_string() in the kernel, plus the
+  // unknown fallbacks the backend can emit. See hooks/usbState.ts.
+  usbState:
+    | "configured"
+    | "attached"
+    | "powered"
+    | "reconnecting"
+    | "unauthenticated"
+    | "not attached"
+    | "suspended"
+    | "addressed"
+    | "default"
+    | "unknown";
   setUsbState: (state: HidState["usbState"]) => void;
   
   isReinitializingGadget: boolean;

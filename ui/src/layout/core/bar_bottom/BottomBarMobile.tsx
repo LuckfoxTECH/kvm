@@ -24,6 +24,7 @@ import {
   useVpnStore,
 } from "@/hooks/stores";
 import { useJsonRpc } from "@/hooks/useJsonRpc";
+import { isUsbUsable } from "@/hooks/usbState";
 import { remoteIconColor } from "@/layout/core/bar_bottom/RemoteStatusPanel";
 import { keyboards } from "@/keyboardLayouts";
 import {
@@ -56,7 +57,7 @@ export default function BottomBarMobile() {
   const tunnelEntries = useVpnStore(state => state.tunnelEntries);
   const usbState = useHidStore(state => state.usbState);
   const usbEmulationEnabled = useHidStore(state => state.usbEmulationEnabled);
-  const usbActive = usbEmulationEnabled && usbState === "configured";
+  const usbActive = usbEmulationEnabled && isUsbUsable(usbState);
 
   const [hostname, setHostname] = useState("");
   const [activeTab, setActiveTab] = useState<number>(-1);
