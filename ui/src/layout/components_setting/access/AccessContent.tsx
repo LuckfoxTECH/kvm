@@ -2257,13 +2257,13 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                   <GridCard>
                     <div className="p-4">
                       <div className="space-y-4">
-                        <TextAreaWithLabel
+                        <ConfigTemplateField
                           label={$at("Edit wg0.conf")}
-                          placeholder={$at("Enter WireGuard configuration")}
+                          template={WIREGUARD_CONF_TEMPLATE}
                           value={wireguardConfigFileContent || ""}
-                          rows={5}
+                          rows={10}
                           readOnly={wireguardRunningStatus.running}
-                          onChange={e => setWireguardConfigFileContent(e.target.value)}
+                          onChange={setWireguardConfigFileContent}
                         />
                         <div className="flex items-center gap-x-2">
                           {wireguardRunningStatus.running ? (
@@ -2534,12 +2534,13 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                             {vntConfigMode === "file" ? (
                               // Config File Mode
                               <div className="space-y-4">
-                                <TextAreaWithLabel
+                                <ConfigTemplateField
                                   label={$at("Edit vnt.ini")}
-                                  placeholder={$at("Enter vnt-cli configuration")}
+                                  description={$at("The content is YAML, the .ini suffix is historical.")}
+                                  template={VNT_INI_TEMPLATE}
                                   value={vntConfigFileContent || ""}
-                                  rows={5}
-                                  onChange={e => setVntConfigFileContent(e.target.value)}
+                                  rows={10}
+                                  onChange={setVntConfigFileContent}
                                 />
                               </div>
                             ) : (
@@ -2924,13 +2925,13 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                     <div className="p-4">
                       <div className="space-y-4">
                         {renderVpnToolManager("frpc", "frpc")}
-                        <TextAreaWithLabel
+                        <ConfigTemplateField
                           label={$at("Edit frpc.toml")}
-                          placeholder={$at("Enter frpc configuration")}
+                          template={FRPC_TOML_TEMPLATE}
                           value={frpcToml || ""}
-                          rows={3}
+                          rows={10}
                           readOnly={frpcRunningStatus.running}
-                          onChange={e => setFrpcToml(e.target.value)}
+                          onChange={setFrpcToml}
                         />
                         <div className="flex items-center gap-x-2">
                           {frpcRunningStatus.running ? (
