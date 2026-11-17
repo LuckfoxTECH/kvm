@@ -144,6 +144,8 @@ type Config struct {
 	EasytierConfig             EasytierConfig         `json:"easytier_config"`
 	VntAutoStart               bool                   `json:"vnt_autostart"`
 	VntConfig                  VntConfig              `json:"vnt_config"`
+	Vnt2AutoStart              bool                   `json:"vnt2_autostart"`
+	Vnt2Config                 Vnt2Config             `json:"vnt2_config"`
 	WireguardAutoStart         bool                   `json:"wireguard_autostart"`
 	WireguardConfig            WireguardConfig        `json:"wireguard_config"`
 	NetbirdAutoStart           bool                   `json:"netbird_autostart"`
@@ -227,6 +229,29 @@ type VntConfig struct {
 	ConfigFile string `json:"config_file"`
 	Model      string `json:"model"`
 	Password   string `json:"password"`
+}
+
+// Vnt2Config is the config for vnt2 (vnt 2.x). It is completely separate from
+// VntConfig: the two tools never share state.
+type Vnt2Config struct {
+	NetworkCode string `json:"network_code"`
+	DeviceId    string `json:"device_id"`
+	Name        string `json:"name"`
+	ServerAddr  string `json:"server_addr"`
+	ConfigMode  string `json:"config_mode"` // "params" | "file" | "sub"
+	ConfigFile  string `json:"config_file"` // TOML text, not INI
+	SubLink     string `json:"sub_link"`    // server-issued subscription link, used by "sub" mode
+	Password    string `json:"password"`
+	// CtrlPort nil means never configured (fall back to vnt2DefaultCtrlPort),
+	// 0 means explicitly disabled so vnt2_ctrl has nothing to talk to.
+	CtrlPort *int `json:"ctrl_port,omitempty"`
+}
+
+func (c Vnt2Config) effectiveCtrlPort() int {
+	if c.CtrlPort == nil {
+		return vnt2DefaultCtrlPort
+	}
+	return *c.CtrlPort
 }
 
 type WireguardConfig struct {

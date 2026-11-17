@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -842,6 +843,192 @@ func rpcGetVntStatus() (VntStatus, error) {
 	return VntStatus{Running: vntRunning()}, nil
 }
 
+// vnt2 (VNT 2.x) is managed as a separate tool: its own binaries, config file,
+// log, process name and RPC methods. Nothing here is shared with vnt1 above.
+const vnt2DefaultCtrlPort = 29871
+
+type Vnt2Status struct {
+	Running bool `json:"running"`
+}
+
+var (
+	vnt2LogPath        = "/tmp/vnt2.log"
+	vnt2ConfigFilePath = "/userdata/vnt2/vnt.toml"
+)
+
+func vnt2Running() bool {
+	cmd := exec.Command("pgrep", "-x", "vnt2_cli")
+	return cmd.Run() == nil
+}
+
+func readLogTail(path string, want int) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", fmt.Errorf("log file not exist: %s", path)
+		}
+		return "", err
+	}
+	defer f.Close()
+
+	lines := make([]string, 0, want+10)
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		lines = append(lines, sc.Text())
+		if len(lines) > want {
+			lines = lines[1:]
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return "", err
+	}
+
+	var buf []byte
+	for _, l := range lines {
+		buf = append(buf, l...)
+		buf = append(buf, '\n')
+	}
+	return string(buf), nil
+}
+
+func rpcGetVnt2Log() (string, error) {
+	return readLogTail(vnt2LogPath, 30)
+}
+
+func rpcGetVnt2Info() (string, error) {
+	port := config.Vnt2Config.effectiveCtrlPort()
+	if port <= 0 {
+		return "", fmt.Errorf("vnt2 control service is disabled, set a control port to use info")
+	}
+	cmd := exec.Command(
+		resolveVpnToolBinary("vnt2", "vnt2_ctrl"),
+		"--port", strconv.Itoa(port),
+		"info",
+	)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("failed to get vnt2 info: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	return string(output), nil
+}
+
+func rpcGetVnt2Config() (Vnt2Config, error) {
+	return config.Vnt2Config, nil
+}
+
+func rpcGetVnt2ConfigFile() (string, error) {
+	return config.Vnt2Config.ConfigFile, nil
+}
+
+func buildVnt2Args(configMode, networkCode, deviceId, name, serverAddr, configFile, password, subLink string) ([]string, error) {
+	switch configMode {
+	case "file":
+		if configFile == "" {
+			return nil, fmt.Errorf("vnt2 config file is required in file mode")
+		}
+		_ = os.MkdirAll(filepath.Dir(vnt2ConfigFilePath), 0700)
+		if err := os.WriteFile(vnt2ConfigFilePath, []byte(configFile), 0600); err != nil {
+			return nil, fmt.Errorf("failed to write vnt2 config file: %w", err)
+		}
+		return []string{"--conf", vnt2ConfigFilePath}, nil
+	case "sub":
+		// The subscription link carries network code, password, server and the
+		// device identity issued by the dashboard, so --sub alone is all that is
+		// needed: overriding the identity here would disagree with the server.
+		if subLink == "" {
+			return nil, fmt.Errorf("vnt2 subscription link is required in subscription mode")
+		}
+		return []string{"--sub", subLink}, nil
+	default: // params
+		if networkCode == "" {
+			return nil, fmt.Errorf("vnt2 network code is required in params mode")
+		}
+		args := []string{"--network-code", networkCode}
+		if deviceId != "" {
+			args = append(args, "--device-id", deviceId)
+		}
+		if name != "" {
+			args = append(args, "--device-name", name)
+		}
+		if serverAddr != "" {
+			args = append(args, "--server", serverAddr)
+		}
+		if password != "" {
+			args = append(args, "--password", password)
+		}
+		// vnt2 has no --compressor flag; --compress enables LZ4.
+		args = append(args, "--compress")
+		return args, nil
+	}
+}
+
+func rpcStartVnt2(configMode, networkCode, deviceId, name, serverAddr, configFile, password, subLink string, ctrlPort int) error {
+	if ctrlPort < 0 || ctrlPort > 65535 {
+		return fmt.Errorf("invalid vnt2 control port: %d", ctrlPort)
+	}
+
+	if vnt2Running() {
+		_ = exec.Command("pkill", "-x", "vnt2_cli").Run()
+	}
+
+	args, err := buildVnt2Args(configMode, networkCode, deviceId, name, serverAddr, configFile, password, subLink)
+	if err != nil {
+		return err
+	}
+	args = append(args, "--ctrl-port", strconv.Itoa(ctrlPort))
+
+	cmd := exec.Command(resolveVpnToolBinary("vnt2", "vnt2_cli"), args...)
+	logFile, err := os.OpenFile(vnt2LogPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	if err != nil {
+		return fmt.Errorf("failed to open vnt2 log file: %w", err)
+	}
+	defer logFile.Close()
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start vnt2 failed: %w", err)
+	}
+
+	config.Vnt2AutoStart = true
+	config.Vnt2Config = Vnt2Config{
+		NetworkCode: networkCode,
+		DeviceId:    deviceId,
+		Name:        name,
+		ServerAddr:  serverAddr,
+		ConfigMode:  configMode,
+		ConfigFile:  configFile,
+		SubLink:     subLink,
+		Password:    password,
+		CtrlPort:    &ctrlPort,
+	}
+	if err := SaveConfig(); err != nil {
+		return fmt.Errorf("failed to save config: %w", err)
+	}
+
+	return nil
+}
+
+func rpcStopVnt2() error {
+	if vnt2Running() {
+		if err := exec.Command("pkill", "-x", "vnt2_cli").Run(); err != nil {
+			return fmt.Errorf("failed to stop vnt2: %w", err)
+		}
+	}
+
+	config.Vnt2AutoStart = false
+	if err := SaveConfig(); err != nil {
+		return fmt.Errorf("failed to save config: %w", err)
+	}
+	return nil
+}
+
+func rpcGetVnt2Status() (Vnt2Status, error) {
+	return Vnt2Status{Running: vnt2Running()}, nil
+}
+
 type WireguardStatus struct {
 	Running bool `json:"running"`
 }
@@ -1008,6 +1195,24 @@ func initVPN() {
 			} else if config.VntConfig.Token != "" {
 				if err := rpcStartVnt("params", config.VntConfig.Token, config.VntConfig.DeviceId, config.VntConfig.Name, config.VntConfig.ServerAddr, "", config.VntConfig.Model, config.VntConfig.Password); err != nil {
 					vpnLogger.Error().Err(err).Msg("Failed to auto start vnt (params mode)")
+				}
+			}
+		}
+
+		if config.Vnt2AutoStart {
+			vnt2 := config.Vnt2Config
+			shouldStart := false
+			switch vnt2.ConfigMode {
+			case "file":
+				shouldStart = vnt2.ConfigFile != ""
+			case "sub":
+				shouldStart = vnt2.SubLink != ""
+			default:
+				shouldStart = vnt2.NetworkCode != ""
+			}
+			if shouldStart {
+				if err := rpcStartVnt2(vnt2.ConfigMode, vnt2.NetworkCode, vnt2.DeviceId, vnt2.Name, vnt2.ServerAddr, vnt2.ConfigFile, vnt2.Password, vnt2.SubLink, vnt2.effectiveCtrlPort()); err != nil {
+					vpnLogger.Error().Err(err).Msg("Failed to auto start vnt2")
 				}
 			}
 		}

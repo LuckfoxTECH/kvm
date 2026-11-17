@@ -1414,7 +1414,7 @@ export const useMacrosStore = create<MacrosState>((set, get) => ({
 // rest with nothing but `{ running: bool }`. Rather than mirror six
 // near-identical field triplets in this store, the flag-only tunnels share one
 // generic map that the Remote drawer refreshes while it is open.
-export type TunnelKey = "netbird" | "wireguard" | "easytier" | "vnt" | "frpc" | "cloudflared";
+export type TunnelKey = "netbird" | "wireguard" | "easytier" | "vnt" | "vnt2" | "frpc" | "cloudflared";
 
 export interface TunnelEntry {
   up: boolean;

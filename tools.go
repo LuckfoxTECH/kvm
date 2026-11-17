@@ -21,6 +21,7 @@ import (
 
 const vpnToolsRoot = "/userdata/vpn-tools"
 const vntPinnedVersion = "v1.2.16"
+const vnt2PinnedVersion = "v2.0.11"
 
 type vpnToolSpec struct {
 	Name          string
@@ -28,6 +29,12 @@ type vpnToolSpec struct {
 	Binaries      []string
 	VersionBinary string
 	VersionFlags  [][]string
+	// PinnedVersion limits the tool to a single release tag (empty = no limit).
+	PinnedVersion string
+	// AssetPrefix filters release assets by filename prefix (empty = no filter).
+	// vnt2 releases share the repo with Android/desktop artifacts, so this keeps
+	// vnt-jni-*.so and VNT.Desktop_*.exe out of the install asset list.
+	AssetPrefix string
 }
 
 var vpnToolSpecs = map[string]vpnToolSpec{
@@ -51,6 +58,17 @@ var vpnToolSpecs = map[string]vpnToolSpec{
 		Binaries:      []string{"vnt-cli"},
 		VersionBinary: "vnt-cli",
 		VersionFlags:  [][]string{{}, {"--version"}, {"-V"}, {"version"}},
+		PinnedVersion: vntPinnedVersion,
+	},
+	"vnt2": {
+		Name:          "vnt2",
+		Repo:          "vnt-dev/vnt",
+		Binaries:      []string{"vnt2_cli", "vnt2_ctrl"},
+		VersionBinary: "vnt2_cli",
+		// No empty-args entry: running vnt2_cli bare tries to join a network.
+		VersionFlags:  [][]string{{"--version"}, {"-V"}},
+		PinnedVersion: vnt2PinnedVersion,
+		AssetPrefix:   "vnt2-",
 	},
 	"cloudflared": {
 		Name:          "cloudflared",
@@ -228,6 +246,16 @@ func resolveVpnToolBinary(tool, defaultBinary string) string {
 		return managed
 	}
 	return defaultBinary
+}
+
+// vpnToolVersionMatches accepts both tag spellings: "v1.2.16" and "1.2.16".
+func vpnToolVersionMatches(tag, pinned string) bool {
+	tag = strings.TrimSpace(tag)
+	pinned = strings.TrimSpace(pinned)
+	if pinned == "" {
+		return true
+	}
+	return tag == pinned || tag == strings.TrimPrefix(pinned, "v")
 }
 
 func detectCommandVersion(binaryPath string, flags [][]string) string {
@@ -514,11 +542,8 @@ func rpcListVpnToolReleases(tool string) ([]VpnToolRelease, error) {
 		if rel.Draft {
 			continue
 		}
-		if spec.Name == "vnt" {
-			tag := strings.TrimSpace(rel.TagName)
-			if tag != vntPinnedVersion && tag != strings.TrimPrefix(vntPinnedVersion, "v") {
-				continue
-			}
+		if spec.PinnedVersion != "" && !vpnToolVersionMatches(rel.TagName, spec.PinnedVersion) {
+			continue
 		}
 		releaseItem := VpnToolRelease{
 			TagName: strings.TrimSpace(rel.TagName),
@@ -526,6 +551,15 @@ func rpcListVpnToolReleases(tool string) ([]VpnToolRelease, error) {
 		}
 		for _, asset := range rel.Assets {
 			nameLower := strings.ToLower(strings.TrimSpace(asset.Name))
+			if spec.AssetPrefix != "" {
+				if !strings.HasPrefix(nameLower, strings.ToLower(spec.AssetPrefix)) {
+					continue
+				}
+				// Signature files are not installable packages.
+				if strings.HasSuffix(nameLower, ".sha256") || strings.HasSuffix(nameLower, ".sig") || strings.HasSuffix(nameLower, ".asc") {
+					continue
+				}
+			}
 			isLinux := strings.Contains(nameLower, "linux")
 			archMatch := false
 			for _, kw := range keywords {
@@ -742,8 +776,8 @@ func rpcInstallVpnTool(tool, version, assetName, downloadURL string) error {
 	if version == "" {
 		return fmt.Errorf("version is required")
 	}
-	if spec.Name == "vnt" && version != vntPinnedVersion && version != strings.TrimPrefix(vntPinnedVersion, "v") {
-		return fmt.Errorf("vnt install is temporarily pinned to %s", vntPinnedVersion)
+	if spec.PinnedVersion != "" && !vpnToolVersionMatches(version, spec.PinnedVersion) {
+		return fmt.Errorf("%s install is temporarily pinned to %s", spec.Name, spec.PinnedVersion)
 	}
 	downloadURL = strings.TrimSpace(downloadURL)
 	if downloadURL == "" {

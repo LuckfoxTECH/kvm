@@ -11,6 +11,7 @@ const FLAG_TUNNELS: Array<{ key: TunnelKey; method: string }> = [
   { key: "wireguard", method: "getWireguardStatus" },
   { key: "easytier", method: "getEasyTierStatus" },
   { key: "vnt", method: "getVntStatus" },
+  { key: "vnt2", method: "getVnt2Status" },
   { key: "frpc", method: "getFrpcStatus" },
   { key: "cloudflared", method: "getCloudflaredStatus" },
 ];

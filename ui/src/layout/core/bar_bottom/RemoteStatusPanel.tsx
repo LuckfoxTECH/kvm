@@ -86,6 +86,7 @@ export default function RemoteStatusPanel({
     flagRow("wireguard", $at("WireGuard")),
     flagRow("easytier", $at("EasyTier")),
     flagRow("vnt", $at("VNT")),
+    flagRow("vnt2", $at("VNT2")),
     flagRow("frpc", $at("FRP")),
     flagRow("cloudflared", $at("Cloudflare Tunnel")),
   ];
