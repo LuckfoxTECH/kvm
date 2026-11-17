@@ -88,14 +88,44 @@ var defaultGadgetConfig = map[string]gadgetConfigItem{
 	},
 }
 
+// Input modes are mutually exclusive. dwc3 on this SoC exposes ep1in..ep9in,
+// but only five of them get enough TX FIFO depth to clear the Rockchip
+// maxpacket halving in dwc3_gadget_init_in_endpoint(), so a sixth IN endpoint
+// cannot be allocated at all: usb_ep_autoconfig() returns NULL for that
+// function, the composite bind fails with -ENODEV and every HID and storage
+// node disappears. Audio needs one of those five, so the pointer-like modes
+// have to take turns instead of piling up.
+const (
+	inputModeNone          = ""
+	inputModeAbsoluteMouse = "absolute_mouse"
+	inputModeRelativeMouse = "relative_mouse"
+	inputModeAbsoluteTouch = "pen_touch"
+)
+
+// activeInputMode returns the one pointer/touch mode that will actually be
+// registered. Absolute mouse wins by default because it is what a KVM screen
+// maps to; the others only take over when it is switched off.
+func (u *UsbGadget) activeInputMode() string {
+	switch {
+	case u.enabledDevices.AbsoluteMouse:
+		return inputModeAbsoluteMouse
+	case u.enabledDevices.RelativeMouse:
+		return inputModeRelativeMouse
+	case u.enabledDevices.AbsoluteTouch:
+		return inputModeAbsoluteTouch
+	default:
+		return inputModeNone
+	}
+}
+
 func (u *UsbGadget) isGadgetConfigItemEnabled(itemKey string) bool {
 	switch itemKey {
 	case "absolute_mouse":
-		return u.enabledDevices.AbsoluteMouse
+		return u.activeInputMode() == inputModeAbsoluteMouse
 	case "relative_mouse":
-		return u.enabledDevices.RelativeMouse
+		return u.activeInputMode() == inputModeRelativeMouse
 	case "pen_touch":
-		return u.enabledDevices.AbsoluteMouse
+		return u.activeInputMode() == inputModeAbsoluteTouch
 	case "keyboard":
 		return u.enabledDevices.Keyboard
 	case "mass_storage_base":
@@ -111,30 +141,31 @@ func (u *UsbGadget) isGadgetConfigItemEnabled(itemKey string) bool {
 	}
 }
 
-// hidFunctionOrder lists the HID functions in creation order. The kernel numbers
-// /dev/hidgN nodes by that order, not by the hid.usbN suffix in the function name,
-// so a disabled keyboard shifts both mouse nodes down by one.
+// HidgNodePath returns the /dev/hidgN node backing one HID function.
 //
-// pen_touch stays last: appending it keeps the existing keyboard/absolute_mouse/
-// relative_mouse at hidg0/hidg1/hidg2 when all of them are enabled.
-var hidFunctionOrder = []string{"keyboard", "absolute_mouse", "relative_mouse", "pen_touch"}
-
-// HidgNodePath returns the /dev/hidgN node backing one HID function. These paths
-// must not be hardcoded: as soon as a function is switched off the nodes are
-// renumbered, and an absolute-mouse report written to the relative-mouse node gets
-// decoded with a different report descriptor - which the host turns into stray
-// clicks and a cursor that only moves on one axis.
+// The number can be derived neither from the function name (hid.usbN) nor from
+// the creation order: the kernel hands the minor out from a global ida in
+// hidg_bind(), so once the gadget has been torn down and rebuilt the numbers
+// drift. Seeing "hidg0 hidg3" for a keyboard plus a relative mouse is normal.
+// Reading back the minor the kernel actually assigned is the only mapping that
+// survives a rebuild.
 func (u *UsbGadget) HidgNodePath(itemKey string) string {
-	index := 0
-	for _, key := range hidFunctionOrder {
-		if key == itemKey {
-			break
-		}
-		if u.isGadgetConfigItemEnabled(key) {
-			index++
-		}
+	item, ok := u.configMap[itemKey]
+	if !ok || item.device == "" {
+		return ""
 	}
-	return fmt.Sprintf("/dev/hidg%d", index)
+
+	// <gadget>/functions/hid.usbN/dev holds "<major>:<minor>". Before bind the
+	// minor is -1, which is reported as such and means the node does not exist.
+	content, err := os.ReadFile(path.Join(u.kvmGadgetPath, "functions", item.device, "dev"))
+	if err != nil {
+		return ""
+	}
+	_, minor, found := strings.Cut(strings.TrimSpace(string(content)), ":")
+	if !found || strings.HasPrefix(minor, "-") {
+		return ""
+	}
+	return path.Join("/dev", "hidg"+minor)
 }
 
 func (u *UsbGadget) loadGadgetConfig() {
@@ -173,6 +204,32 @@ func (u *UsbGadget) SetEmulationEnabled(enabled bool) {
 	u.emulationEnabled = enabled
 }
 
+// NormalizeInputMode enforces the one-pointer-mode rule. A mode that was just
+// switched on wins over the ones that were already on, so moving the pointer
+// slot from one mode to another takes effect instead of the old mode winning on
+// priority alone and bouncing the switch back in the UI.
+func NormalizeInputMode(devices *Devices, previous *Devices) {
+	justEnabled := func(now, before bool) bool { return now && !before }
+
+	switch {
+	case justEnabled(devices.AbsoluteMouse, previous.AbsoluteMouse):
+		devices.RelativeMouse = false
+		devices.AbsoluteTouch = false
+	case justEnabled(devices.RelativeMouse, previous.RelativeMouse):
+		devices.AbsoluteMouse = false
+		devices.AbsoluteTouch = false
+	case justEnabled(devices.AbsoluteTouch, previous.AbsoluteTouch):
+		devices.AbsoluteMouse = false
+		devices.RelativeMouse = false
+	case devices.AbsoluteMouse:
+		// Nothing newly enabled: keep the highest-priority mode that is on.
+		devices.RelativeMouse = false
+		devices.AbsoluteTouch = false
+	case devices.RelativeMouse:
+		devices.AbsoluteTouch = false
+	}
+}
+
 func (u *UsbGadget) SetGadgetDevices(devices *Devices) {
 	u.configLock.Lock()
 	defer u.configLock.Unlock()
@@ -181,7 +238,13 @@ func (u *UsbGadget) SetGadgetDevices(devices *Devices) {
 		return // nothing to do
 	}
 
-	u.enabledDevices = *devices
+	next := *devices
+	// Settle the pointer-mode choice here as well as at the RPC boundary:
+	// configs written before the modes became exclusive carry every mode as
+	// enabled, and building the gadget from that would register a mode the UI
+	// does not show.
+	NormalizeInputMode(&next, &u.enabledDevices)
+	u.enabledDevices = next
 }
 
 // GetConfigPath returns the path to the config item.
@@ -346,6 +409,13 @@ func (u *UsbGadget) Init() error {
 		return u.logError("unable to initialize USB stack", err)
 	}
 
+	// Configuring the gadget recreates the hidg nodes and drops the descriptors
+	// that pointed at the previous generation, so the keyboard has to be
+	// reacquired here rather than waiting for the next report to notice.
+	if err := u.OpenKeyboardHidFile(); err != nil {
+		u.log.Warn().Err(err).Msg("failed to open keyboard hid file after init")
+	}
+
 	return nil
 }
 
@@ -401,6 +471,13 @@ func (u *UsbGadget) UpdateGadgetConfig() error {
 	err := u.configureUsbGadget(true)
 	if err != nil {
 		return u.logError("unable to update gadget config", err)
+	}
+
+	// Same reason as in Init: the rebind recreated the hidg nodes, and nothing
+	// else reopens the keyboard on this path, so the input devices stayed dead
+	// after a config change that otherwise succeeded.
+	if err := u.OpenKeyboardHidFile(); err != nil {
+		u.log.Warn().Err(err).Msg("failed to reopen keyboard hid file after config update")
 	}
 
 	return nil

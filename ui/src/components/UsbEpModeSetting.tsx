@@ -5,7 +5,8 @@ import { SettingsItem } from "@components/Settings/SettingsView";
 
 import { useJsonRpc } from "../hooks/useJsonRpc";
 import notifications from "../notifications";
-import { useUsbEpModeStore, useAudioModeStore } from "../hooks/stores";
+import { useUsbEpModeStore, useAudioModeStore, useSettingsStore } from "../hooks/stores";
+import { mouseModeForDevices } from "../layout/components_bottom/usbepmode/usbModeOptions";
 
 import { SelectMenuBasic } from "./SelectMenuBasic";
 import Fieldset from "./Fieldset";
@@ -14,6 +15,10 @@ export interface UsbDeviceConfig {
   keyboard: boolean;
   absolute_mouse: boolean;
   relative_mouse: boolean;
+  // absolute_touch is the pen/touch HID. setUsbDevices replaces the whole device
+  // set, so omitting this field cleared it on every call and the gadget never got
+  // a pen_touch function.
+  absolute_touch: boolean;
   mass_storage: boolean;
   mtp: boolean;
   audio: boolean;
@@ -22,7 +27,8 @@ export interface UsbDeviceConfig {
 const defaultUsbDeviceConfig: UsbDeviceConfig = {
   keyboard: true,
   absolute_mouse: true,
-  relative_mouse: true,
+  relative_mouse: false,
+  absolute_touch: false,
   mass_storage: true,
   mtp: false,
   audio: true,
@@ -39,6 +45,7 @@ export function UsbEpModeSetting() {
   
   const [send] = useJsonRpc();
   const [loading, setLoading] = useState(false);
+  const setMouseMode = useSettingsStore(state => state.setMouseMode);
 
   const [usbDeviceConfig, setUsbDeviceConfig] =
     useState<UsbDeviceConfig>(defaultUsbDeviceConfig);
@@ -60,9 +67,16 @@ export function UsbEpModeSetting() {
         } else {
           setUsbEpMode("disabled");
         }
+        // Same reason as the bar's copy: the restored mouseMode decides which
+        // HID report is emitted, so it has to follow the device set.
+        const nextMouseMode = mouseModeForDevices(
+          usbConfigState,
+          useSettingsStore.getState().mouseMode,
+        );
+        if (nextMouseMode) setMouseMode(nextMouseMode);
       }
     });
-  }, [send]);
+  }, [send, setMouseMode]);
 
   const handleUsbConfigChange = useCallback(
     (devices: UsbDeviceConfig) => {
@@ -86,7 +100,7 @@ export function UsbEpModeSetting() {
     [send, syncUsbDeviceConfig],
   );
 
-  const handleAudioModeChange = (mode: string) => {
+  const handleAudioModeChange = (mode: string, reloadPage = true) => {
     send("setAudioMode", { mode }, resp => {
       if ("error" in resp) {
         notifications.error(
@@ -95,9 +109,14 @@ export function UsbEpModeSetting() {
         return;
       }
 
-      notifications.success(`Audio Mode set to ${mode}.It takes effect after refreshing the page`);
       setAudioMode(mode);
-      window.location.reload();
+      // Reloading is only needed to repaint this page. A caller that already
+      // asked for a gadget rebuild skips it, or the reload races that rebuild and
+      // the fresh page reads the composition the change replaced.
+      if (reloadPage) {
+        notifications.success(`Audio Mode set to ${mode}.It takes effect after refreshing the page`);
+        window.location.reload();
+      }
     });
   };
 
@@ -121,7 +140,7 @@ export function UsbEpModeSetting() {
           mtp: true,
         })
         if (audioMode !== "disabled") {
-          handleAudioModeChange("disabled");
+          handleAudioModeChange("disabled", false);
         }
         setUsbEpMode("mtp");
       } else {
@@ -131,7 +150,7 @@ export function UsbEpModeSetting() {
           mtp: false,
         })
         if (audioMode !== "disabled") {
-          handleAudioModeChange("disabled");
+          handleAudioModeChange("disabled", false);
         }
         setUsbEpMode("disabled");
       }

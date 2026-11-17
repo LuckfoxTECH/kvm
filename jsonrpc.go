@@ -1685,6 +1685,15 @@ func updateUsbRelatedConfig() error {
 	return nil
 }
 
+// currentUsbDevices returns a copy of the live device set, or a zero value when
+// no config has been loaded yet.
+func currentUsbDevices() usbgadget.Devices {
+	if config.UsbDevices == nil {
+		return usbgadget.Devices{}
+	}
+	return *config.UsbDevices
+}
+
 func rpcSetUsbDevices(usbDevices usbgadget.Devices) error {
 	mediaState, _ := rpcGetVirtualMediaState()
 	if mediaState != nil && mediaState.Filename != "" {
@@ -1693,17 +1702,22 @@ func rpcSetUsbDevices(usbDevices usbgadget.Devices) error {
 			jsonRpcLogger.Error().Err(err).Msg("failed to unmount image")
 		}
 	}
+	previous := currentUsbDevices()
+	usbgadget.NormalizeInputMode(&usbDevices, &previous)
 	config.UsbDevices = &usbDevices
 	gadget.SetGadgetDevices(config.UsbDevices)
 	return updateUsbRelatedConfig()
 }
 
 func rpcSetUsbDeviceState(device string, enabled bool) error {
+	previous := currentUsbDevices()
 	switch device {
 	case "absoluteMouse":
 		config.UsbDevices.AbsoluteMouse = enabled
 	case "relativeMouse":
 		config.UsbDevices.RelativeMouse = enabled
+	case "absoluteTouch":
+		config.UsbDevices.AbsoluteTouch = enabled
 	case "keyboard":
 		config.UsbDevices.Keyboard = enabled
 	case "massStorage":
@@ -1711,6 +1725,36 @@ func rpcSetUsbDeviceState(device string, enabled bool) error {
 	default:
 		return fmt.Errorf("invalid device: %s", device)
 	}
+	// Turning one pointer mode on turns the others off: the gadget can only
+	// register one of them, and leaving the stale flags enabled would make the
+	// UI report a device that is not actually there.
+	usbgadget.NormalizeInputMode(config.UsbDevices, &previous)
+	gadget.SetGadgetDevices(config.UsbDevices)
+	return updateUsbRelatedConfig()
+}
+
+// rpcSetInputMode switches the single pointer/touch mode in one step. The UI
+// models four modes, but only three gadget functions back them: the pen and the
+// touch screen both ride on the same touch function.
+func rpcSetInputMode(mode string) error {
+	devices := currentUsbDevices()
+	switch mode {
+	case "absolute":
+		devices.AbsoluteMouse = true
+		devices.RelativeMouse = false
+		devices.AbsoluteTouch = false
+	case "relative":
+		devices.AbsoluteMouse = false
+		devices.RelativeMouse = true
+		devices.AbsoluteTouch = false
+	case "digitizer-stylus", "touch-screen":
+		devices.AbsoluteMouse = false
+		devices.RelativeMouse = false
+		devices.AbsoluteTouch = true
+	default:
+		return fmt.Errorf("invalid input mode: %s", mode)
+	}
+	config.UsbDevices = &devices
 	gadget.SetGadgetDevices(config.UsbDevices)
 	return updateUsbRelatedConfig()
 }
@@ -2574,6 +2618,7 @@ var rpcHandlers = map[string]RPCHandler{
 	"getUsbDevices":            {Func: rpcGetUsbDevices},
 	"setUsbDevices":            {Func: rpcSetUsbDevices, Params: []string{"devices"}},
 	"setUsbDeviceState":        {Func: rpcSetUsbDeviceState, Params: []string{"device", "enabled"}},
+	"setInputMode":             {Func: rpcSetInputMode, Params: []string{"mode"}},
 	"getKeyboardLayout":        {Func: rpcGetKeyboardLayout},
 	"setKeyboardLayout":        {Func: rpcSetKeyboardLayout, Params: []string{"layout"}},
 	"getKeyboardFormFactor":    {Func: rpcGetKeyboardFormFactor},

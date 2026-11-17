@@ -268,7 +268,11 @@ var defaultConfig = &Config{
 	},
 	UsbDevices: &usbgadget.Devices{
 		AbsoluteMouse: true,
-		RelativeMouse: true,
+		// Only one pointer/touch mode is registered at a time, so enabling both
+		// by default would silently drop one of them. Absolute mouse is the
+		// default KVM pointer, touch stays off until it is asked for.
+		RelativeMouse: false,
+		AbsoluteTouch: false,
 		Keyboard:      true,
 		MassStorage:   true,
 		Audio:         false, // At any given time, only one of Audio and Mtp can be set to true
@@ -506,8 +510,13 @@ func LoadConfig() {
 	}
 
 	if loadedConfig.UsbDevices == nil {
-		loadedConfig.UsbDevices = defaultConfig.UsbDevices
+		copied := *defaultConfig.UsbDevices
+		loadedConfig.UsbDevices = &copied
 	}
+	// Configs written before the pointer modes became exclusive carry every mode
+	// as enabled. Settle the choice once here so the value the UI reads back is
+	// the one the gadget actually registers.
+	usbgadget.NormalizeInputMode(loadedConfig.UsbDevices, &usbgadget.Devices{})
 
 	if loadedConfig.NetworkConfig == nil {
 		loadedConfig.NetworkConfig = defaultConfig.NetworkConfig

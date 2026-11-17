@@ -431,6 +431,10 @@ func usbFingerprintText() string {
 		nodes := make([]string, 0, 4)
 		for _, key := range []string{"keyboard", "absolute_mouse", "relative_mouse", "pen_touch"} {
 			path := gadget.HidgNodePath(key)
+			if path == "" {
+				nodes = append(nodes, key+"=<unbound>")
+				continue
+			}
 			if _, err := os.Stat(path); err != nil {
 				path += "(absent)"
 			}

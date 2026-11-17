@@ -5,7 +5,7 @@ import { useJsonRpc } from "@/hooks/useJsonRpc";
 import { bumpUsbDeviceConfigEpoch, currentUsbDeviceConfigEpoch, currentUsbEmulationEpoch } from "@/hooks/usbStateEpoch";
 import notifications from "@/notifications";
 
-import { UsbDeviceConfig, defaultUsbDeviceConfig } from "./usbModeOptions";
+import { UsbDeviceConfig, defaultUsbDeviceConfig, mouseModeForDevices } from "./usbModeOptions";
 
 export interface UsbEpModeData {
   usbEpMode: string;
@@ -14,8 +14,14 @@ export interface UsbEpModeData {
   audioMode: string;
   onUsbEpModeChange: (mode: string) => void;
   onUsbConfigChange: (devices: UsbDeviceConfig) => void;
-  onAudioModeChange: (mode: string) => void;
+  onAudioModeChange: (mode: string, reloadPage?: boolean) => void;
 }
+
+// requestDeviceConfigSync lets a sibling hook ask the authoritative device query
+// to re-run. useChangeInputMode rewrites the composition through setInputMode,
+// which does not go through handleUsbConfigChange, and useUsbEpModeData is kept
+// alive for the bar's lifetime, so this is populated for as long as the UI lives.
+let requestDeviceConfigSync: (() => void) | null = null;
 
 // useUsbEpModeData owns the USB endpoint mode state that used to live inside the
 // UsbEpModeSelect container. The bottom bar needs it for the USB drawer, and the
@@ -27,6 +33,7 @@ export function useUsbEpModeData(): UsbEpModeData {
   const audioMode = useAudioModeStore(state => state.audioMode);
   const setAudioMode = useAudioModeStore(state => state.setAudioMode);
   const forceHttp = useSettingsStore(state => state.forceHttp);
+  const setMouseMode = useSettingsStore(state => state.setMouseMode);
   const setUsbKeyboardEnabled = useHidStore(state => state.setUsbKeyboardEnabled);
   const setUsbMouseEnabled = useHidStore(state => state.setUsbMouseEnabled);
   const setUsbEmulationEnabled = useHidStore(state => state.setUsbEmulationEnabled);
@@ -46,7 +53,13 @@ export function useUsbEpModeData(): UsbEpModeData {
     const config = deviceConfigRef.current;
     const emulation = emulationRef.current;
     setUsbKeyboardEnabled(Boolean(config.keyboard) && emulation);
-    setUsbMouseEnabled(Boolean(config.absolute_mouse || config.relative_mouse) && emulation);
+    // absolute_touch is a pointer too. Leaving it out left usbMouseEnabled false
+    // for the touch and pen modes, so every touch handler returned at its first
+    // line and nothing was ever sent to the gadget.
+    setUsbMouseEnabled(
+      Boolean(config.absolute_mouse || config.relative_mouse || config.absolute_touch) &&
+        emulation,
+    );
   }, [setUsbKeyboardEnabled, setUsbMouseEnabled]);
 
   // Emulation off means the gadget is detached: there is no HID interface left to
@@ -84,9 +97,26 @@ export function useUsbEpModeData(): UsbEpModeData {
         } else {
           setUsbEpMode("disabled");
         }
+        // Pin the pointer mode to the device set the backend actually built.
+        // mouseMode is persisted separately, so a restored "absolute" kept
+        // emitting pointer reports while only a pen/touch HID existed.
+        const nextMouseMode = mouseModeForDevices(
+          usbConfigState,
+          useSettingsStore.getState().mouseMode,
+        );
+        if (nextMouseMode) setMouseMode(nextMouseMode);
       }
     });
-  }, [applyInputGates, send, setUsbEpMode]);
+  }, [applyInputGates, send, setMouseMode, setUsbEpMode]);
+
+  // Publish the reread so useChangeInputMode can reach it: the pointer-mode
+  // switch rewrites the device set without passing through handleUsbConfigChange.
+  useEffect(() => {
+    requestDeviceConfigSync = syncUsbDeviceConfig;
+    return () => {
+      if (requestDeviceConfigSync === syncUsbDeviceConfig) requestDeviceConfigSync = null;
+    };
+  }, [syncUsbDeviceConfig]);
 
   // The emulation switch detaches the whole gadget, so it gates input capture as
   // well. Read it once on mount: useUsbEpModeData is kept alive for the bar's
@@ -103,7 +133,14 @@ export function useUsbEpModeData(): UsbEpModeData {
       if (issuedAt !== currentUsbEmulationEpoch()) return;
       setUsbEmulationEnabled(Boolean(resp.result));
     });
-  }, [send, setUsbEmulationEnabled]);
+    // The pointer mode lives in the UI's persisted settings while the device set
+    // lives in the config, so a reload restores a stale mode: the gadget only
+    // built a pen/touch digitizer, yet the UI kept reporting as an absolute
+    // mouse and every report was dropped as "HID device not configured".
+    // Nothing else read the device set on mount, so the mismatch survived until
+    // the user happened to change a device.
+    syncUsbDeviceConfig();
+  }, [send, setUsbEmulationEnabled, syncUsbDeviceConfig]);
 
   const handleUsbConfigChange = useCallback(
     (devices: UsbDeviceConfig) => {
@@ -111,18 +148,12 @@ export function useUsbEpModeData(): UsbEpModeData {
       // definition: it cannot describe the composition this change sets.
       bumpUsbDeviceConfigEpoch();
       setLoading(true);
-      // A change that touches the keyboard or the mouse detaches those HID
-      // interfaces for a moment. Suspend local capture immediately instead of
-      // letting reports race the reconfiguration; the resync below restores the
-      // authoritative state once the gadget is back.
-      const affectsInput =
-        devices.keyboard !== usbDeviceConfig.keyboard ||
-        devices.absolute_mouse !== usbDeviceConfig.absolute_mouse ||
-        devices.relative_mouse !== usbDeviceConfig.relative_mouse;
-      if (affectsInput) {
-        setUsbKeyboardEnabled(false);
-        setUsbMouseEnabled(false);
-      }
+      // Every device change rebuilds the gadget, which destroys and recreates the
+      // hidg nodes even when the HID interfaces themselves stay enabled. Reports
+      // captured during that window hit a node that is already gone, so suspend
+      // capture for all changes rather than only for the input ones.
+      setUsbKeyboardEnabled(false);
+      setUsbMouseEnabled(false);
       send("setUsbDevices", { devices }, async resp => {
         if ("error" in resp) {
           notifications.error(
@@ -145,7 +176,7 @@ export function useUsbEpModeData(): UsbEpModeData {
   );
 
   const handleAudioModeChange = useCallback(
-    (mode: string) => {
+    (mode: string, reloadPage = true) => {
       send("setAudioMode", { mode }, resp => {
         if ("error" in resp) {
           notifications.error(
@@ -154,9 +185,15 @@ export function useUsbEpModeData(): UsbEpModeData {
           return;
         }
 
-        notifications.success(`Audio Mode set to ${mode}. It takes effect after refreshing the page`);
         setAudioMode(mode);
-        window.location.reload();
+        // The audio mode is applied on the backend straight away; the reload only
+        // exists to repaint the settings page. Callers that already asked for a
+        // gadget rebuild skip it, otherwise the reload races that rebuild and the
+        // fresh page reads the composition that change replaced.
+        if (reloadPage) {
+          notifications.success(`Audio Mode set to ${mode}. It takes effect after refreshing the page`);
+          window.location.reload();
+        }
       });
     },
     [send, setAudioMode],
@@ -219,6 +256,49 @@ export function useUsbEpModeData(): UsbEpModeData {
     onUsbConfigChange: handleUsbConfigChange,
     onAudioModeChange: handleAudioModeChange,
   };
+}
+
+// useChangeInputMode keeps the UI's pointer mode and the gadget's registered HID
+// function in step. Both halves have to move together: the mode decides which
+// report the UI emits, the device set decides which function the host can see,
+// and the backend silently drops a report that has no matching function.
+export function useChangeInputMode(): (mode: string) => void {
+  const [send] = useJsonRpc();
+  const setMouseMode = useSettingsStore(state => state.setMouseMode);
+  const setUsbKeyboardEnabled = useHidStore(state => state.setUsbKeyboardEnabled);
+  const setUsbMouseEnabled = useHidStore(state => state.setUsbMouseEnabled);
+
+  return useCallback(
+    (mode: string) => {
+      const previousMode = useSettingsStore.getState().mouseMode;
+      setMouseMode(mode);
+
+      // setInputMode rewrites the device composition and rebuilds the gadget, so
+      // the hidg nodes are destroyed before the new ones appear. Void any device
+      // query already in flight and suspend capture for the rebuild: a report sent
+      // through a node that is gone is silently dropped.
+      bumpUsbDeviceConfigEpoch();
+      setUsbKeyboardEnabled(false);
+      setUsbMouseEnabled(false);
+
+      send("setInputMode", { mode }, async resp => {
+        if ("error" in resp) {
+          notifications.error(
+            `Failed to set input mode: ${resp.error.data || "Unknown error"}`,
+          );
+          // Nothing was applied, so put the UI back on the mode it came from and
+          // let the reread below rebuild the gates from the set that still holds.
+          setMouseMode(previousMode);
+        } else {
+          // The rebuild takes about as long as a device change does; waiting keeps
+          // the reread from reading the composition that is on its way out.
+          await new Promise(resolve => setTimeout(resolve, 2000));
+        }
+        requestDeviceConfigSync?.();
+      });
+    },
+    [send, setMouseMode, setUsbKeyboardEnabled, setUsbMouseEnabled],
+  );
 }
 
 export default useUsbEpModeData;

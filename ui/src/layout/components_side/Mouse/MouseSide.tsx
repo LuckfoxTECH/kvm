@@ -5,6 +5,7 @@ import { useReactAt } from "i18n-auto-extractor/react";
 import { SettingsItem, SettingsItemNew } from "@components/Settings/SettingsView";
 import SettingsSelect from "@components/Settings/SettingsSelect";
 import { useSettingsStore } from "@/hooks/stores";
+import { useChangeInputMode } from "@/layout/components_bottom/usbepmode/useUsbEpModeData";
 import { useJsonRpc } from "@/hooks/useJsonRpc";
 import notifications from "@/notifications";
 
@@ -45,7 +46,7 @@ export default function MouseSide() {
   );
 
   const mouseMode = useSettingsStore(state => state.mouseMode);
-  const setMouseMode = useSettingsStore(state => state.setMouseMode);
+  const changeInputMode = useChangeInputMode();
   const mouseSensitivity = useSettingsStore(state => state.mouseSensitivity);
   const setMouseSensitivity = useSettingsStore(state => state.setMouseSensitivity);
   const scrollThrottling = useSettingsStore(state => state.scrollThrottling);
@@ -95,7 +96,7 @@ export default function MouseSide() {
           <SettingsSelect
             value={mouseMode}
             options={inputModeOptions}
-            onChange={value => setMouseMode(value)}
+            onChange={changeInputMode}
           />
         </SettingsItem>
 

@@ -18,6 +18,10 @@ import (
 type Devices struct {
 	AbsoluteMouse bool `json:"absolute_mouse"`
 	RelativeMouse bool `json:"relative_mouse"`
+	// AbsoluteTouch is the pen/touch HID. It used to ride along with
+	// AbsoluteMouse and is now a device of its own, because only one
+	// pointer-like device can be registered at a time.
+	AbsoluteTouch bool `json:"absolute_touch"`
 	Keyboard      bool `json:"keyboard"`
 	MassStorage   bool `json:"mass_storage"`
 	Mtp           bool `json:"mtp"`
@@ -39,7 +43,7 @@ type Config struct {
 
 var defaultUsbGadgetDevices = Devices{
 	AbsoluteMouse: true,
-	RelativeMouse: true,
+	RelativeMouse: false,
 	Keyboard:      true,
 	MassStorage:   true,
 }

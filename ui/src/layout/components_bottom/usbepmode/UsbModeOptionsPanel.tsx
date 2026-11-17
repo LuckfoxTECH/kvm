@@ -12,7 +12,7 @@ export interface UsbModeOptionsPanelProps {
   audioMode: string;
   onUsbEpModeChange: (newMode: string) => void;
   onUsbConfigChange: (devices: UsbDeviceConfig) => void;
-  onAudioModeChange: (mode: string) => void;
+  onAudioModeChange: (mode: string, reloadPage?: boolean) => void;
   style?: React.CSSProperties;
 }
 
@@ -31,6 +31,9 @@ export const UsbModeOptionsPanel: React.FC<UsbModeOptionsPanelProps> = ({
   const { isDark } = useThemeSettings();
   const forceHttp = useSettingsStore(state => state.forceHttp);
 
+  // Passing reloadPage=false keeps this change from reloading the page: the
+  // setUsbDevices request above already rebuilds the gadget, and a reload here
+  // would race it and repaint the mode that change replaced.
   const handleUsbEpModeChange = async (newMode: string) => {
     onUsbEpModeChange(newMode);
 
@@ -40,7 +43,7 @@ export const UsbModeOptionsPanel: React.FC<UsbModeOptionsPanelProps> = ({
         audio: true,
         mtp: false,
       });
-      onAudioModeChange("usb");
+      onAudioModeChange("usb", false);
     } else if (newMode === "mtp") {
       onUsbConfigChange({
         ...usbDeviceConfig,
@@ -48,7 +51,7 @@ export const UsbModeOptionsPanel: React.FC<UsbModeOptionsPanelProps> = ({
         mtp: true,
       });
       if (audioMode !== "disabled") {
-        onAudioModeChange("disabled");
+        onAudioModeChange("disabled", false);
       }
     } else {
       onUsbConfigChange({
@@ -57,7 +60,7 @@ export const UsbModeOptionsPanel: React.FC<UsbModeOptionsPanelProps> = ({
         mtp: false,
       });
       if (audioMode !== "disabled") {
-        onAudioModeChange("disabled");
+        onAudioModeChange("disabled", false);
       }
     }
   };

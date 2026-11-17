@@ -401,6 +401,9 @@ func (u *UsbGadget) openKeyboardHidFileLocked(forceReopen bool) error {
 	}
 
 	hidNodePath := u.HidgNodePath("keyboard")
+	if hidNodePath == "" {
+		return ErrHIDDeviceNotConfigured
+	}
 	file, err := u.openWithTimeout(hidNodePath, os.O_RDWR, 0666, 3*time.Second)
 	if err != nil {
 		if isMissingHidNodeError(err) {
