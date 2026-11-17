@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -60,12 +61,23 @@ func isMassStorageBusy(err error) bool {
 		strings.Contains(err.Error(), "device or resource busy")
 }
 
-// forceEjectMassStorageLun asks the kernel to eject the medium on the host side.
+// massStorageThreadName is the comm of the f_mass_storage worker thread, set by
+// kthread_create(fsg_main_thread, common, "file-storage") in
+// drivers/usb/gadget/function/f_mass_storage.c.
+const massStorageThreadName = "file-storage"
+
+// forceEjectMassStorageLun asks the kernel to drop the medium on the host side.
 // A plain write of an empty backing file is refused with EBUSY for as long as the
 // host keeps the LUN open - a mounted filesystem, or a write cache it has not
-// flushed - and clearing lun.0/file alone can never succeed in that state. Linux
-// offers forced_eject for exactly this: it drops the host-side medium, which
-// releases the backing file without having to tear the whole gadget down.
+// flushed - and clearing lun.0/file alone can never succeed in that state.
+//
+// Kernels from v6.0 expose forced_eject for this (commit 421c8d9a20da, "usb:
+// gadget: f_mass_storage: forced_eject attribute"). Older kernels such as the
+// 5.10 LTS have no such attribute, but their mass storage thread still handles
+// SIGUSR1: handle_exception() cancels the in-flight transfers and clears
+// prevent_medium_removal, which is the very flag fsg_store_file() checks before
+// refusing the write. That was the documented workaround before forced_eject
+// existed, so signal the thread rather than tearing the whole gadget down.
 func forceEjectMassStorageLun() error {
 	lunPath, err := gadget.GetPath("mass_storage_lun0")
 	if err != nil {
@@ -73,14 +85,73 @@ func forceEjectMassStorageLun() error {
 	}
 
 	ejectPath := path.Join(lunPath, "forced_eject")
-	if _, statErr := os.Stat(ejectPath); statErr != nil {
-		return fmt.Errorf("forced_eject not available: %w", statErr)
+	if _, statErr := os.Stat(ejectPath); statErr == nil {
+		if err := writeFile(ejectPath, "1"); err != nil {
+			return fmt.Errorf("failed to force eject lun: %w", err)
+		}
+		return nil
 	}
 
-	if err := writeFile(ejectPath, "1"); err != nil {
-		return fmt.Errorf("failed to force eject lun: %w", err)
+	return signalMassStorageThread()
+}
+
+// signalMassStorageThread makes the f_mass_storage thread run handle_exception()
+// by sending it SIGUSR1. That is the only eject mechanism kernels before v6.0
+// offer; it releases the medium without unbinding the gadget.
+func signalMassStorageThread() error {
+	pid, err := findMassStorageThread()
+	if err != nil {
+		return err
 	}
+
+	if err := syscall.Kill(pid, syscall.SIGUSR1); err != nil {
+		return fmt.Errorf("failed to signal %s thread %d: %w", massStorageThreadName, pid, err)
+	}
+
+	// handle_exception() runs on that thread; give it a moment to cancel the
+	// pending transfers and clear prevent_medium_removal before the caller
+	// retries the write that failed with EBUSY.
+	time.Sleep(100 * time.Millisecond)
+
 	return nil
+}
+
+// findMassStorageThread locates the f_mass_storage kernel thread.
+func findMassStorageThread() (int, error) {
+	if out, err := exec.Command("pgrep", "-x", massStorageThreadName).Output(); err == nil {
+		if fields := strings.Fields(string(out)); len(fields) > 0 {
+			if pid, convErr := strconv.Atoi(fields[0]); convErr == nil {
+				return pid, nil
+			}
+		}
+	}
+
+	// pgrep is not guaranteed to be on every image, and the thread is visible
+	// under /proc regardless, so fall back to matching its comm.
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return 0, fmt.Errorf("failed to list /proc: %w", err)
+	}
+
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+
+		comm, readErr := os.ReadFile("/proc/" + entry.Name() + "/comm")
+		if readErr != nil || strings.TrimSpace(string(comm)) != massStorageThreadName {
+			continue
+		}
+
+		pid, convErr := strconv.Atoi(entry.Name())
+		if convErr != nil {
+			continue
+		}
+
+		return pid, nil
+	}
+
+	return 0, fmt.Errorf("no %s kernel thread found", massStorageThreadName)
 }
 
 func setMassStorageMode(cdrom bool) error {
@@ -245,8 +316,9 @@ func detachMassStorageImage() error {
 
 		if attempt == 0 {
 			if ejectErr := forceEjectMassStorageLun(); ejectErr != nil {
-				// The gadget's configfs has no forced_eject, so retrying the same write can
-				// never succeed. Hand the EBUSY back and let the caller rebuild the gadget.
+				// Neither forced_eject nor the mass storage thread accepted the eject,
+				// so retrying the same write can never succeed. Hand the EBUSY back
+				// and let the caller rebuild the gadget.
 				logger.Info().
 					Err(ejectErr).
 					Msg("forced_eject unavailable, the gadget must be rebuilt to release the medium")
@@ -1405,15 +1477,18 @@ func updateMtp(withSD bool) error {
 		logger.Error().Err(err).Msg("failed to write umtprd conf file")
 	}
 	if config.UsbDevices.Mtp {
-		if err := gadget.UnbindUDC(); err != nil {
-			logger.Error().Err(err).Msg("failed to unbind gadget from UDC")
-		}
-
+		// Stop umtprd before unbinding: while it holds /dev/ffs-mtp/ep0 open the
+		// ffs function keeps its own reference, and tearing the binding out from
+		// under it leaves the restart below racing a half-closed function.
 		if out, err := exec.Command("pgrep", "-x", "umtprd").Output(); err == nil && len(out) > 0 {
 			cmd := exec.Command("killall", "umtprd")
 			if err := cmd.Run(); err != nil {
 				return fmt.Errorf("failed to killall umtprd: %w", err)
 			}
+		}
+
+		if err := gadget.UnbindUDC(); err != nil {
+			logger.Error().Err(err).Msg("failed to unbind gadget from UDC")
 		}
 
 		cmd := exec.Command("umtprd")
