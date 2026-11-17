@@ -163,6 +163,16 @@ func (u *UsbGadget) SetGadgetConfig(config *Config) {
 	u.loadGadgetConfig()
 }
 
+// SetEmulationEnabled records whether the user wants the gadget attached to the
+// controller. Configuration writes consult it, so changing device settings while
+// emulation is off cannot put the device back on the host bus.
+func (u *UsbGadget) SetEmulationEnabled(enabled bool) {
+	u.configLock.Lock()
+	defer u.configLock.Unlock()
+
+	u.emulationEnabled = enabled
+}
+
 func (u *UsbGadget) SetGadgetDevices(devices *Devices) {
 	u.configLock.Lock()
 	defer u.configLock.Unlock()
@@ -223,43 +233,88 @@ func mountConfigFS(path string) error {
 	return nil
 }
 
+// mountFunctionFS rebuilds the functionfs instance behind the MTP function and
+// starts a daemon that writes its descriptors.
+//
+// A functionfs mount belongs to one gadget generation: unbinding the gadget
+// releases the descriptors, which makes umtprd drop ep0 and exit, while the
+// mount entry itself survives in /proc/mounts. Re-entering this path used to
+// skip the mount for that reason, start a daemon against a mount whose ffs_data
+// held no descriptors, and then the UDC write failed with -ENOTSUPP from
+// _ffs_func_bind(), which only looks at ffs->fs_descs_count. Remounting hands
+// back a fresh ffs_data so the descriptors get written again.
 func mountFunctionFS(path string) error {
-	err := os.MkdirAll("/dev/ffs-mtp", 0755)
-	if err != nil {
+	if err := os.MkdirAll(functionFSPath, 0755); err != nil {
 		return fmt.Errorf("failed to create mtp dev dir: %w", err)
 	}
-	mounted := false
-	if f, err := os.Open("/proc/mounts"); err == nil {
-		scanner := bufio.NewScanner(f)
-		for scanner.Scan() {
-			if strings.Contains(scanner.Text(), functionFSPath) {
-				mounted = true
-				break
-			}
-		}
-		f.Close()
-	}
 
-	if !mounted {
-		err := exec.Command("mount", "-t", "functionfs", "mtp", path).Run()
-		if err != nil {
-			return fmt.Errorf("failed to mount functionfs: %w", err)
+	// The daemon holds ep0 open, so it has to go before the umount.
+	stopUmtprd()
+
+	if isFunctionFSMounted() {
+		if err := exec.Command("umount", path).Run(); err != nil {
+			return fmt.Errorf("failed to unmount functionfs: %w", err)
 		}
 	}
 
-	umtprdRunning := false
-	if out, err := exec.Command("pgrep", "-x", "umtprd").Output(); err == nil && len(out) > 0 {
-		umtprdRunning = true
+	if err := exec.Command("mount", "-t", "functionfs", "mtp", path).Run(); err != nil {
+		return fmt.Errorf("failed to mount functionfs: %w", err)
 	}
 
-	if !umtprdRunning {
-		cmd := exec.Command("umtprd")
-		if err := cmd.Start(); err != nil {
-			return fmt.Errorf("failed to exec binary: %w", err)
-		}
+	umtprd := exec.Command(umtprdPath)
+	if err := umtprd.Start(); err != nil {
+		return fmt.Errorf("failed to exec binary: %w", err)
 	}
+	// Every configuration change restarts this daemon, so it has to be reaped:
+	// an unwaited child stays a zombie, and its name keeps matching pgrep, which
+	// leaves the next stopUmtprd() waiting on a process that is already dead.
+	go func() { _ = umtprd.Wait() }()
+
+	// Give the daemon a moment to open ep0 and write the descriptors; the UDC
+	// write that follows this change fails immediately otherwise.
+	time.Sleep(300 * time.Millisecond)
 
 	return nil
+}
+
+// isFunctionFSMounted reports whether a functionfs is currently mounted.
+func isFunctionFSMounted() bool {
+	f, err := os.Open("/proc/mounts")
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		if strings.Contains(scanner.Text(), functionFSPath) {
+			return true
+		}
+	}
+	return false
+}
+
+// stopUmtprd terminates the MTP daemon and waits for it to go away, so a
+// following umount does not race the process still holding ep0.
+func stopUmtprd() {
+	if !umtprdRunning() {
+		return
+	}
+
+	_ = exec.Command("killall", "umtprd").Run()
+
+	for i := 0; i < 20; i++ {
+		if !umtprdRunning() {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// umtprdRunning reports whether umtprd is alive.
+func umtprdRunning() bool {
+	out, err := exec.Command("pgrep", "-x", "umtprd").Output()
+	return err == nil && len(out) > 0
 }
 
 func (u *UsbGadget) Init() error {
@@ -357,7 +412,16 @@ func (u *UsbGadget) configureUsbGadget(resetUsb bool) error {
 		Msg("configuring USB gadget via transaction")
 
 	return u.withHIDRebind(func() error {
-		return u.WithTransaction(func() error {
+		// The rebind below unbinds every function, functionfs included, which
+		// makes the running umtprd lose ep0 and exit. Stopping it up front lets
+		// MountFunctionFS start a fresh instance inside the transaction, so the
+		// attach that follows finds descriptors again instead of failing with
+		// -ENOTSUPP from _ffs_func_bind().
+		if resetUsb && u.isGadgetConfigItemEnabled("mtp") {
+			u.stopMtpDaemon()
+		}
+
+		err := u.WithTransaction(func() error {
 			u.log.Info().Msg("Transaction: Mounting configfs")
 			u.tx.MountConfigFS()
 
@@ -373,6 +437,55 @@ func (u *UsbGadget) configureUsbGadget(resetUsb bool) error {
 			}
 			return nil
 		})
+		if err == nil {
+			// With emulation off the configfs writes above are still wanted, but
+			// nothing may attach the gadget: the controller is deliberately left
+			// unbound, and repairing the attachment here would undo that.
+			if !u.emulationEnabled {
+				return nil
+			}
+
+			// The transaction reports a failed attach but cannot undo the configfs
+			// state it leaves behind, and a re-bound controller does not pick the
+			// gadget up again on its own. Repair both halves before returning.
+			if err := u.ensureControllerBound(); err != nil {
+				return err
+			}
+
+			return u.verifyUdcAttachment()
+		}
+
+		// A failed transaction leaves configfs half applied and can drop the
+		// controller's UDC registration entirely: later writes then fail with
+		// -ENODEV because usb_gadget_probe_driver() walks udc_list and no longer
+		// finds the controller, while /sys/class/udc entries linger from an
+		// earlier device_unregister. sysfs cannot tell those two states apart, so
+		// rebind the platform driver and attach again rather than inspecting it.
+		u.log.Warn().Err(err).Msg("gadget transaction failed, rebinding controller and re-attaching")
+
+		if !u.emulationEnabled {
+			// Nothing to re-attach while emulation is off, and rebinding the
+			// controller would put the device back on the bus. Surface the write
+			// failure on its own.
+			return err
+		}
+
+		if rebindErr := u.rebindUsb(true); rebindErr != nil {
+			u.log.Error().Err(rebindErr).Msg("failed to rebind controller after gadget transaction failure")
+			return err
+		}
+
+		if attachErr := u.BindUDC(); attachErr != nil {
+			u.log.Error().Err(attachErr).Msg("failed to re-attach gadget after controller rebind")
+			return err
+		}
+
+		// The device is back on the bus, but that says nothing about the
+		// configuration: the transaction failed before it finished writing
+		// properties, so reporting success here would claim a change the host
+		// never received.
+		u.log.Warn().Msg("gadget re-attached after a failed transaction, configuration was not applied")
+		return fmt.Errorf("gadget re-attach succeeded but the gadget transaction failed: %w", err)
 	})
 }
 

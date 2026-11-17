@@ -216,6 +216,46 @@ func initUsbGadget() {
 
 	usbLogger.Info().Msgf("USB gadget initialized: %s", usbFingerprintText())
 	startUsbHeartbeat()
+	startUsbWatchdog()
+}
+
+// usbWatchdogInterval is how often the gadget attachment is re-checked. The
+// recovery it performs is a couple of sysfs writes, so a short interval is
+// cheap; waiting longer only leaves the host staring at a device that stopped
+// responding.
+const usbWatchdogInterval = 15 * time.Second
+
+// startUsbWatchdog re-attaches the gadget when it drops while the user wants it
+// on. Every attach path in this package can end with configfs holding a gadget
+// that has no udc_name, and nothing retries on its own: the host then keeps a
+// device that silently stopped answering until the gadget is rebuilt by hand.
+func startUsbWatchdog() {
+	go func() {
+		for {
+			time.Sleep(usbWatchdogInterval)
+			runUsbWatchdogTick()
+		}
+	}()
+}
+
+func runUsbWatchdogTick() {
+	if gadget == nil || !config.UsbEmulationEnabled {
+		return
+	}
+
+	bound, err := gadget.IsUDCBound()
+	if err != nil {
+		usbLogger.Warn().Err(err).Msg("USB watchdog: failed to read gadget attachment")
+		return
+	}
+	if bound {
+		return
+	}
+
+	usbLogger.Warn().Msg("USB watchdog: gadget is detached while emulation is enabled, re-attaching")
+	if err := gadget.RecoverUdcAttachment(); err != nil {
+		usbLogger.Error().Err(err).Msg("USB watchdog: failed to re-attach gadget")
+	}
 }
 
 func initSystemInfo() {

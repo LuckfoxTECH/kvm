@@ -58,6 +58,11 @@ type UsbGadget struct {
 	configMap    map[string]gadgetConfigItem
 	customConfig Config
 
+	// emulationEnabled mirrors the persisted intent. Configfs writes still happen
+	// while emulation is off, but nothing may attach the gadget to the controller
+	// then: that is exactly what the user turned off.
+	emulationEnabled bool
+
 	configLock sync.Mutex
 
 	// hidLifecycle is held for reading by every HID access and exclusively by a
@@ -142,6 +147,7 @@ func newUsbGadget(name string, configMap map[string]gadgetConfigItem, enabledDev
 		configC1Path:        path.Join(gadgetPath, name, "configs/c.1"),
 		configMap:           configMap,
 		customConfig:        *config,
+		emulationEnabled:    true,
 		configLock:          sync.Mutex{},
 		keyboardLock:        sync.Mutex{},
 		absMouseLock:        sync.Mutex{},

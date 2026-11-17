@@ -89,18 +89,23 @@ func (m *KeyboardMacro) Validate() error {
 }
 
 type Config struct {
-	STUN                 string            `json:"stun"`
-	TurnServers          []TurnServer      `json:"turn_servers"`
-	JigglerEnabled       bool              `json:"jiggler_enabled"`
-	UpdateDownloadProxy  string            `json:"update_download_proxy"`
-	HashedPassword       string            `json:"hashed_password"`
-	LocalAuthToken       string            `json:"local_auth_token"`
-	LocalAuthMode        string            `json:"localAuthMode"` // TODO: fix it with migration
-	LocalLoopbackOnly    bool              `json:"local_loopback_only"`
-	UsbEnhancedDetection bool              `json:"usb_enhanced_detection"`
-	WakeOnLanDevices     []WakeOnLanDevice `json:"wake_on_lan_devices"`
-	KeyboardMacros       []KeyboardMacro   `json:"keyboard_macros"`
-	KeyboardLayout       string            `json:"keyboard_layout"`
+	STUN                 string       `json:"stun"`
+	TurnServers          []TurnServer `json:"turn_servers"`
+	JigglerEnabled       bool         `json:"jiggler_enabled"`
+	UpdateDownloadProxy  string       `json:"update_download_proxy"`
+	HashedPassword       string       `json:"hashed_password"`
+	LocalAuthToken       string       `json:"local_auth_token"`
+	LocalAuthMode        string       `json:"localAuthMode"` // TODO: fix it with migration
+	LocalLoopbackOnly    bool         `json:"local_loopback_only"`
+	UsbEnhancedDetection bool         `json:"usb_enhanced_detection"`
+	// UsbEmulationEnabled is the user's intent, not the observed state. configfs
+	// clears udc_name whenever an attach fails, so "no gadget attached" cannot
+	// tell a deliberate shutdown apart from a broken attach. The watchdog needs
+	// the intent to know which of the two it is looking at.
+	UsbEmulationEnabled bool              `json:"usb_emulation_enabled"`
+	WakeOnLanDevices    []WakeOnLanDevice `json:"wake_on_lan_devices"`
+	KeyboardMacros      []KeyboardMacro   `json:"keyboard_macros"`
+	KeyboardLayout      string            `json:"keyboard_layout"`
 	// KeyboardFormFactor is the physical key arrangement the on-screen keyboard
 	// mirrors: ANSI (US), ISO (Europe) or JIS (Japan). It is independent of
 	// KeyboardLayout, which selects the character mapping of a language.
@@ -160,8 +165,8 @@ type Config struct {
 
 // MobileVirtualMouseConfig is the persisted virtual mouse overlay layout.
 type MobileVirtualMouseConfig struct {
-	Enabled bool    `json:"enabled"` // master switch: show the widgets at all
-	Speed   float64 `json:"speed"`   // joystick speed multiplier
+	Enabled bool                                `json:"enabled"` // master switch: show the widgets at all
+	Speed   float64                             `json:"speed"`   // joystick speed multiplier
 	Widgets map[string]MobileVirtualMouseWidget `json:"widgets"`
 }
 
@@ -253,6 +258,7 @@ var defaultConfig = &Config{
 	TLSMode:                  "",
 	ForceHpd:                 false,
 	UsbEnhancedDetection:     true,
+	UsbEmulationEnabled:      true,
 	UsbConfig: &usbgadget.Config{
 		VendorId:     "0x1d6b", // The Linux Foundation
 		ProductId:    "0x0104", // Multifunction Composite Gadget

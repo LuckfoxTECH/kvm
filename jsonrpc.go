@@ -1137,12 +1137,63 @@ func rpcIsUpdatePending() (bool, error) {
 }
 
 func rpcGetUsbEmulationState() (bool, error) {
-	return gadget.IsUDCBound()
+	if gadget == nil {
+		return false, nil
+	}
+
+	bound, err := gadget.IsUDCBound()
+	if err != nil {
+		return false, err
+	}
+
+	// The intent alone is not enough: reporting it while the attach is broken
+	// would show a running switch over a device the host cannot see.
+	return config.UsbEmulationEnabled && bound, nil
+}
+
+// setUsbEmulationIntent persists what the user asked for. It is the only record
+// that can separate a deliberate shutdown from a broken attach later on, because
+// the gadget state in sysfs looks identical in both cases.
+func setUsbEmulationIntent(enabled bool) error {
+	ensureConfigLoaded()
+	if config.UsbEmulationEnabled == enabled {
+		return nil
+	}
+
+	config.UsbEmulationEnabled = enabled
+	if err := SaveConfig(); err != nil {
+		return fmt.Errorf("failed to save config: %w", err)
+	}
+
+	return nil
 }
 
 func rpcSetUsbEmulationState(enabled bool) error {
 	if !enabled {
-		return gadget.UnbindUDCToDWC3()
+		// The intent is recorded before the teardown: the watchdog reads it, and
+		// leaving it true while the controller is going down would let the
+		// watchdog re-bind the gadget right after the user asked for it off.
+		if err := setUsbEmulationIntent(false); err != nil {
+			return err
+		}
+
+		// The gadget records the same intent, so a configuration write that lands
+		// while the teardown is in progress does not attach what is being torn
+		// down.
+		gadget.SetEmulationEnabled(false)
+
+		// Both steps are idempotent, so a gadget that is already detached does
+		// not stop the controller from being released. Clearing the configfs
+		// binding first keeps the gadget's UDC name from being left behind for
+		// the next enable to trip over while the controller is still down.
+		if err := gadget.UnbindUDC(); err != nil {
+			return fmt.Errorf("failed to unbind USB gadget from UDC: %w", err)
+		}
+		if err := gadget.UnbindUDCToDWC3(); err != nil {
+			return fmt.Errorf("failed to unbind USB controller: %w", err)
+		}
+
+		return nil
 	}
 
 	// Recreate the gadget before the controller comes back. Devices went missing
@@ -1160,7 +1211,19 @@ func rpcSetUsbEmulationState(enabled bool) error {
 		return fmt.Errorf("failed to rebind USB controller: %w", err)
 	}
 
-	return nil
+	// The rebuild above runs while the controller is still unbound, so its bind
+	// of the configfs UDC fails with -ENODEV and configfs clears udc_name again,
+	// which also drops the gadget off the pending-driver list. RebindUsb only
+	// brings the controller back; without this explicit bind the UDC stays idle
+	// and every function stays invisible to the host.
+	if err := gadget.BindUDC(); err != nil {
+		return fmt.Errorf("failed to bind USB gadget to UDC after controller came back: %w", err)
+	}
+
+	// Recorded only once the gadget is really attached, so a failed enable stays
+	// visible as "off" instead of leaving the switch on over a dead device.
+	gadget.SetEmulationEnabled(true)
+	return setUsbEmulationIntent(true)
 }
 
 func rpcGetUsbEnhancedDetection() (bool, error) {
