@@ -56,9 +56,11 @@ export interface EasyTierRunningResponse {
 }
 
 export interface EasyTierResponse {
+  config_mode: string;
   name: string;
   secret: string;
   node: string;
+  config_file: string;
 }
 
 export interface VntRunningResponse {
@@ -237,15 +239,19 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
   const [tempEasyTierNetworkSecret, setTempEasyTierNetworkSecret] = useState("");
   const [tempEasyTierNetworkNodeMode, setTempEasyTierNetworkNodeMode] = useState("default");
   const [tempEasyTierNetworkNode, setTempEasyTierNetworkNode] = useState("tcp://public.easytier.cn:11010");
+  const [tempEasyTierConfigMode, setTempEasyTierConfigMode] = useState("params"); // "params" | "file"
+  const [easyTierConfigFileContent, setEasyTierConfigFileContent] = useState("");
   const [easyTierRunningStatus, setEasyTierRunningStatus] = useState<EasyTierRunningResponse>({ running: false });
   const [showEasyTierLogModal, setShowEasyTierLogModal] = useState(false);
   const [showEasyTierNodeInfoModal, setShowEasyTierNodeInfoModal] = useState(false);
   const [easyTierLog, setEasyTierLog] = useState<string>("");
   const [easyTierNodeInfo, setEasyTierNodeInfo] = useState<string>("");
   const [easyTierConfig, setEasyTierConfig] = useState<EasyTierResponse>({
+    config_mode: "params",
     name: "",
     secret: "",
     node: "",
+    config_file: "",
   });
   
   const [wireguardConfigFileContent, setWireguardConfigFileContent] = useState<string>("");
@@ -1152,16 +1158,28 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
   }, [getFrpcStatus, getFrpcToml]);
 
   const handleStartEasyTier = useCallback(() => {
-    if (!tempEasyTierNetworkName || !tempEasyTierNetworkSecret || !tempEasyTierNetworkNode) {
-      notifications.error("Please enter EasyTier network name, secret and node");
+    if (tempEasyTierConfigMode === "file") {
+      if (!easyTierConfigFileContent.trim()) {
+        notifications.error("Please enter the EasyTier configuration file content");
+        return;
+      }
+    } else if (!tempEasyTierNetworkName.trim()) {
+      // Only the network name is mandatory in params mode, easytier picks the
+      // rest (dhcp address, secret-less network, no explicit peer) itself.
+      notifications.error("Please enter EasyTier network name");
       return;
     }
-    setEasyTierConfig({
-      name: tempEasyTierNetworkName,
-      secret: tempEasyTierNetworkSecret,
-      node: tempEasyTierNetworkNode,
-    });
-    send("startEasyTier", { name: tempEasyTierNetworkName, secret: tempEasyTierNetworkSecret, node: tempEasyTierNetworkNode }, resp => {
+
+    const payload = {
+      config_mode: tempEasyTierConfigMode,
+      name: tempEasyTierConfigMode === "params" ? tempEasyTierNetworkName : "",
+      secret: tempEasyTierConfigMode === "params" ? tempEasyTierNetworkSecret : "",
+      node: tempEasyTierConfigMode === "params" ? tempEasyTierNetworkNode : "",
+      config_file: tempEasyTierConfigMode === "file" ? easyTierConfigFileContent : "",
+    };
+
+    setEasyTierConfig(payload);
+    send("startEasyTier", payload, resp => {
       if ("error" in resp) {
         notifications.error(
           `Failed to start EasyTier: ${resp.error.data || "Unknown error"}`,
@@ -1172,7 +1190,14 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
       notifications.success("EasyTier started");
       setEasyTierRunningStatus({ running: true });
     });
-  }, [send, tempEasyTierNetworkName, tempEasyTierNetworkSecret, tempEasyTierNetworkNode]);
+  }, [
+    send,
+    tempEasyTierConfigMode,
+    tempEasyTierNetworkName,
+    tempEasyTierNetworkSecret,
+    tempEasyTierNetworkNode,
+    easyTierConfigFileContent,
+  ]);
 
   const handleStopEasyTier = useCallback(() => {
     send("stopEasyTier", {}, resp => {
@@ -1225,10 +1250,14 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
       }
       const result = resp.result as EasyTierResponse;
       setEasyTierConfig({
-        name: result.name,
-        secret: result.secret,
-        node: result.node,
+        config_mode: result.config_mode || "params",
+        name: result.name || "",
+        secret: result.secret || "",
+        node: result.node || "",
+        config_file: result.config_file || "",
       });
+      setTempEasyTierConfigMode(result.config_mode || "params");
+      setEasyTierConfigFileContent(result.config_file || "");
     });
   }, [send]);
   
@@ -2312,6 +2341,18 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                           <div className="flex-1 space-y-2">
                             <div className="flex justify-between border-t border-slate-800/10 pt-2 dark:border-slate-300/20">
                               <span className="text-sm text-slate-600 dark:text-slate-400">
+                                {$at("Config Mode")}
+                              </span>
+                              <span className="text-right text-sm font-medium">
+                                {easyTierConfig.config_mode === "file"
+                                  ? $at("Config File")
+                                  : $at("Parameters")}
+                              </span>
+                            </div>
+                            {easyTierConfig.config_mode !== "file" && (
+                              <>
+                            <div className="flex justify-between border-slate-800/10 pt-2 dark:border-slate-300/20">
+                              <span className="text-sm text-slate-600 dark:text-slate-400">
                                 {$at("Network Node")}
                               </span>
                               <span className="text-right text-sm font-medium">
@@ -2334,6 +2375,8 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                                 {easyTierConfig.secret || tempEasyTierNetworkSecret}
                               </span>
                             </div>
+                              </>
+                            )}
                             
                             <div className="flex items-center gap-x-2">
                               <Button
@@ -2360,7 +2403,33 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                           <div className="space-y-4"> 
                             <div className="space-y-4">
                               <SettingsItem
-                                title={$at("Network Node")}
+                                title={$at("Config Mode")}
+                                description=""
+                              >
+                                <Select
+                                  className={isMobile ? "!w-full !h-[36px]" : "!w-[28%] !h-[36px]"}
+                                  value={tempEasyTierConfigMode}
+                                  onChange={e => setTempEasyTierConfigMode(e)}
+                                  options={[
+                                    { value: "params", label: $at("Parameters") },
+                                    { value: "file", label: $at("Config File") },
+                                  ]}
+                                />
+                              </SettingsItem>
+                            </div>
+                            {tempEasyTierConfigMode === "file" ? (
+                              <ConfigTemplateField
+                                label={$at("Edit easytier config (TOML)")}
+                                description={$at("Passed to easytier-core -c; every other parameter is ignored.")}
+                                template={EASYTIER_TOML_TEMPLATE}
+                                value={easyTierConfigFileContent || ""}
+                                onChange={setEasyTierConfigFileContent}
+                              />
+                            ) : (
+                              <>
+                            <div className="space-y-4">
+                              <SettingsItem
+                                title={$at("Network Node (Optional)")}
                                 description=""
                               >
                                 <Select
@@ -2378,7 +2447,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                               <div className="flex items-end gap-x-2">
                                 <InputFieldWithLabel
                                   size="SM"
-                                  label={$at("Network Node")}
+                                  label={$at("Network Node (Optional)")}
                                   value={tempEasyTierNetworkNode}
                                   onChange={e => setTempEasyTierNetworkNode(e.target.value)}
                                   placeholder={$at("Enter EasyTier Network Node")}
@@ -2388,7 +2457,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                             <div className="flex items-end gap-x-2">
                               <InputFieldWithLabel
                                 size="SM"
-                                label={$at("Network Name")}
+                                label={$at("Network Name (Required)")}
                                 value={tempEasyTierNetworkName}
                                 onChange={e => setTempEasyTierNetworkName(e.target.value)}
                                 placeholder={$at("Enter EasyTier Network Name")}
@@ -2397,12 +2466,14 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                             <div className="flex items-end gap-x-2">
                               <InputFieldWithLabel
                                 size="SM"
-                                label={$at("Network Secret")}
+                                label={$at("Network Secret (Optional)")}
                                 value={tempEasyTierNetworkSecret}
                                 onChange={e => setTempEasyTierNetworkSecret(e.target.value)}
                                 placeholder={$at("Enter EasyTier Network Secret")}
                               />
                             </div> 
+                              </>
+                            )}
 
                             <div className="flex items-center gap-x-2">
                               <Button

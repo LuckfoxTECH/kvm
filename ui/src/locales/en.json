@@ -254,6 +254,8 @@
   "3b92996a28": "Enter EasyTier Network Name",
   "a4c4c07b3d": "Enter EasyTier Network Secret",
   "31a631e8bc": "Config Mode",
+  "8b0417c4c2": "Edit easytier config (TOML)",
+  "f4f44207a9": "Passed to easytier-core -c; every other parameter is ignored.",
   "ea8f2e6eba": "Network Name (Required)",
   "de7cd5ee4e": "Network Secret (Optional)",
   "560d2ec923": "Network Node (Optional)",

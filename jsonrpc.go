@@ -2641,7 +2641,7 @@ var rpcHandlers = map[string]RPCHandler{
 	"getFrpcStatus":            {Func: rpcGetFrpcStatus},
 	"getFrpcToml":              {Func: rpcGetFrpcToml},
 	"getFrpcLog":               {Func: rpcGetFrpcLog},
-	"startEasyTier":            {Func: rpcStartEasyTier, Params: []string{"name", "secret", "node"}},
+	"startEasyTier":            {Func: rpcStartEasyTier, Params: []string{"config_mode", "name", "secret", "node", "config_file"}},
 	"stopEasyTier":             {Func: rpcStopEasyTier},
 	"getEasyTierStatus":        {Func: rpcGetEasyTierStatus},
 	"getEasyTierConfig":        {Func: rpcGetEasyTierConfig},

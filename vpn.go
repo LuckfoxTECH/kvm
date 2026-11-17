@@ -556,13 +556,16 @@ type EasytierStatus struct {
 }
 
 type EasytierConfig struct {
-	Name   string `json:"name"`
-	Secret string `json:"secret"`
-	Node   string `json:"node"`
+	ConfigMode string `json:"config_mode"`
+	Name       string `json:"name"`
+	Secret     string `json:"secret"`
+	Node       string `json:"node"`
+	ConfigFile string `json:"config_file"`
 }
 
 var (
-	easytierLogPath = "/tmp/easytier.log"
+	easytierLogPath        = "/tmp/easytier.log"
+	easytierConfigFilePath = "/userdata/easytier/config.toml"
 )
 
 func easytierRunning() bool {
@@ -615,16 +618,54 @@ func rpcGetEasyTierConfig() (EasytierConfig, error) {
 	return config.EasytierConfig, nil
 }
 
-func rpcStartEasyTier(name, secret, node string) error {
+// buildEasyTierArgs builds the easytier-core arguments for the selected config
+// mode. In config file mode easytier-core ignores every other CLI flag, so the
+// file is the single source of truth; in params mode only the network name is
+// mandatory, the secret and the peer node are optional.
+func buildEasyTierArgs(configMode, name, secret, node, configFile string) ([]string, error) {
+	if configMode == "file" {
+		if configFile == "" {
+			return nil, fmt.Errorf("easytier config file is required in file mode")
+		}
+		if err := os.MkdirAll(filepath.Dir(easytierConfigFilePath), 0700); err != nil {
+			return nil, fmt.Errorf("failed to create easytier config dir: %w", err)
+		}
+		if err := os.WriteFile(easytierConfigFilePath, []byte(configFile), 0600); err != nil {
+			return nil, fmt.Errorf("failed to write easytier config file: %w", err)
+		}
+		return []string{"-c", easytierConfigFilePath}, nil
+	}
+
+	if name == "" {
+		return nil, fmt.Errorf("easytier network name is required in params mode")
+	}
+
+	// -d lets easytier pick a free address in the network subnet
+	args := []string{"-d", "--network-name", name}
+	if secret != "" {
+		args = append(args, "--network-secret", secret)
+	}
+	if node != "" {
+		args = append(args, "-p", node)
+	}
+	return args, nil
+}
+
+func rpcStartEasyTier(configMode, name, secret, node, configFile string) error {
 	if easytierRunning() {
 		_ = exec.Command("pkill", "-x", "easytier-core").Run()
 	}
 
-	if name == "" || secret == "" || node == "" {
-		return fmt.Errorf("easytier config is invalid")
+	if configMode == "" {
+		configMode = "params"
 	}
 
-	cmd := exec.Command(resolveVpnToolBinary("easytier", "easytier-core"), "-d", "--network-name", name, "--network-secret", secret, "-p", node)
+	args, err := buildEasyTierArgs(configMode, name, secret, node, configFile)
+	if err != nil {
+		return err
+	}
+
+	cmd := exec.Command(resolveVpnToolBinary("easytier", "easytier-core"), args...)
 	cmd.Stdout = nil
 	cmd.Stderr = nil
 	logFile, err := os.OpenFile(easytierLogPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
@@ -642,9 +683,11 @@ func rpcStartEasyTier(name, secret, node string) error {
 	} else {
 		config.EasytierAutoStart = true
 		config.EasytierConfig = EasytierConfig{
-			Name:   name,
-			Secret: secret,
-			Node:   node,
+			ConfigMode: configMode,
+			Name:       name,
+			Secret:     secret,
+			Node:       node,
+			ConfigFile: configFile,
 		}
 		if err := SaveConfig(); err != nil {
 			return fmt.Errorf("failed to save config: %w", err)
@@ -1182,7 +1225,7 @@ func initVPN() {
 		}
 
 		if config.EasytierAutoStart && config.EasytierConfig.Name != "" && config.EasytierConfig.Secret != "" && config.EasytierConfig.Node != "" {
-			if err := rpcStartEasyTier(config.EasytierConfig.Name, config.EasytierConfig.Secret, config.EasytierConfig.Node); err != nil {
+			if err := rpcStartEasyTier(config.EasytierConfig.ConfigMode, config.EasytierConfig.Name, config.EasytierConfig.Secret, config.EasytierConfig.Node, config.EasytierConfig.ConfigFile); err != nil {
 				vpnLogger.Error().Err(err).Msg("Failed to auto start easytier")
 			}
 		}
