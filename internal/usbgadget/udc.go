@@ -77,6 +77,35 @@ func (u *UsbGadget) withHIDRebind(rebind func() error) error {
 // observed reading DISCONNECTED while the host had already CONFIGURED the device.
 const usb2PhyDiscFile = "/sys/devices/platform/ff3e0000.usb2-phy/disc"
 
+// usbLinkStateFile is the dwc3 debugfs node naming the current link state ("On",
+// "Suspend", ...). It is the only node that reflects a host suspend: the UDC
+// state file keeps reading "configured" for the whole sleep, because the gadget
+// stays enumerated and only the bus is suspended.
+func usbLinkStateFile(udc string) string {
+	return path.Join("/sys/kernel/debug/usb", udc, "link_state")
+}
+
+// usbLinkSuspended reports whether dwc3 currently sees the bus suspended. A
+// missing debugfs node means "cannot tell" and reads as not suspended, so a
+// kernel built without the dwc3 debugfs support keeps the old behaviour.
+func usbLinkSuspended(udc string) bool {
+	if udc == "" {
+		return false
+	}
+
+	linkBytes, err := os.ReadFile(usbLinkStateFile(udc))
+	if err != nil {
+		return false
+	}
+
+	switch strings.TrimSpace(string(linkBytes)) {
+	case "Suspend", "Suspended", "suspend", "suspended", "U3", "u3":
+		return true
+	default:
+		return false
+	}
+}
+
 // GetUsbState returns the current state of the USB gadget.
 //
 // The kernel's udc state is authoritative. The phy "disc" flag is only consulted
@@ -100,6 +129,14 @@ func (u *UsbGadget) GetUsbState(enhancedDetection bool) (state string) {
 	default:
 		u.log.Trace().Err(err).Msg("failed to read usb state")
 		state = USBStateUnknown
+	}
+
+	// A suspended bus is reported as its own state instead of "configured": the
+	// host has stopped polling, so claiming it is connected keeps the status
+	// indicator green while the machine is asleep. Only the endpoints are still
+	// valid, which is exactly what the callers of the enhanced lookup need.
+	if enhancedDetection && state == USBStateConfigured && usbLinkSuspended(u.udc) {
+		return USBStateSuspended
 	}
 
 	if !enhancedDetection || (state != USBStateNotAttached && state != USBStateUnknown) {

@@ -649,9 +649,11 @@ func checkUSBState() {
 	}
 
 	usbLogger.Info().Str("from", prevState).Str("to", newState).Msg("USB state changed")
-	if newState != usbgadget.USBStateConfigured {
+	if newState == usbgadget.USBStateNotAttached || newState == usbgadget.USBStateUnknown {
 		// This is the moment the host stops seeing a usable device. The fingerprint
-		// is the only record left once the automatic rebuild has run.
+		// is the only record left once the automatic rebuild has run. "suspended" is
+		// deliberately excluded: the host parking the bus is a normal sleep, not a
+		// lost device, and the fingerprint dump would bury the real faults.
 		usbLogger.Warn().Msgf("USB left the configured state: %s", usbFingerprintText())
 	}
 	requestDisplayUpdate(true)
