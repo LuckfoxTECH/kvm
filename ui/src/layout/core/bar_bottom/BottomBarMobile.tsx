@@ -25,6 +25,7 @@ import {
 } from "@/hooks/stores";
 import { useJsonRpc } from "@/hooks/useJsonRpc";
 import { isUsbUsable } from "@/hooks/usbState";
+import { useUsbEpModeData } from "@/layout/components_bottom/usbepmode/useUsbEpModeData";
 import { remoteIconColor } from "@/layout/core/bar_bottom/RemoteStatusPanel";
 import { keyboards } from "@/keyboardLayouts";
 import {
@@ -45,6 +46,7 @@ const views = [
   "SettingsVideo",
 ];
 export default function BottomBarMobile() {
+  useUsbEpModeData();
   const { $at } = useReactAt();
   const { isDark } = useTheme();
   const setDisableFocusTrap = useUiStore(state => state.setDisableVideoFocusTrap);
@@ -234,4 +236,3 @@ function ConnectionStatusButton({ icon, text, isActive, color }: ConnectionStatu
     </AntdButton>
   );
 }
-

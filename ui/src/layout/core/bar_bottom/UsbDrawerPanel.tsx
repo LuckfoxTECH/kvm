@@ -5,6 +5,7 @@ import Usb2SVG from "@assets/second/usb2.svg?react";
 
 import { StatusPanel } from "@/layout/core/bar_bottom/StatusPanel";
 import { useHidStore } from "@/hooks/stores";
+import { useUsbDeviceConfigStore } from "@/hooks/usbDeviceConfig";
 import { isUsbConfigured, isUsbUsable, usbStateLabel } from "@/hooks/usbState";
 import UsbFunctionsPanel from "@/layout/components_bottom/usbepmode/UsbFunctionsPanel";
 import UsbModeOptionsPanel from "@/layout/components_bottom/usbepmode/UsbModeOptionsPanel";
@@ -34,6 +35,7 @@ export default function UsbDrawerPanel({
 }: UsbDrawerPanelProps) {
   const { $at } = useReactAt();
   const emulationEnabled = useHidStore(state => state.usbEmulationEnabled);
+  const loading = useUsbDeviceConfigStore(state => state.loading || !state.loaded);
 
   // The icon tracks whether the device is on the bus at all, while the badge tone
   // stays strict: only a fully configured gadget counts as a healthy link.
@@ -60,6 +62,7 @@ export default function UsbDrawerPanel({
       minWidth={240}
     >
       <UsbFunctionsPanel
+        dim={loading}
         extended={
           <UsbModeOptionsPanel
             usbEpMode={usbEpMode}

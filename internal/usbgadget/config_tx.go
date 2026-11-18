@@ -17,10 +17,9 @@ type UsbGadgetTransaction struct {
 
 	// below are the fields that are needed to be set by the caller
 	log                       *zerolog.Logger
-	udc                       string
-	dwc3Path                  string
 	kvmGadgetPath             string
 	configC1Path              string
+	emulationEnabled          bool
 	orderedConfigItems        orderedGadgetConfigItems
 	isGadgetConfigItemEnabled func(key string) bool
 
@@ -40,10 +39,9 @@ func (u *UsbGadget) newUsbGadgetTransaction(lock bool) error {
 	tx := &UsbGadgetTransaction{
 		c:                         &ChangeSet{},
 		log:                       u.log,
-		udc:                       u.udc,
-		dwc3Path:                  dwc3Path,
 		kvmGadgetPath:             u.kvmGadgetPath,
 		configC1Path:              u.configC1Path,
+		emulationEnabled:          u.emulationEnabled,
 		orderedConfigItems:        u.getOrderedConfigItems(),
 		isGadgetConfigItemEnabled: u.isGadgetConfigItemEnabled,
 	}
@@ -197,13 +195,9 @@ func (tx *UsbGadgetTransaction) WriteGadgetConfig() {
 		Int("disabled_items", disabledCount).
 		Msg("gadget items configuration completed")
 
-	if tx.isGadgetConfigItemEnabled("mtp") {
-		tx.log.Info().Msg("MTP enabled, mounting functionfs and binding UDC")
+	if tx.emulationEnabled && tx.isGadgetConfigItemEnabled("mtp") {
+		tx.log.Info().Msg("MTP enabled, mounting functionfs")
 		tx.MountFunctionFS()
-		tx.WriteUDC(true)
-	} else {
-		tx.log.Info().Msg("MTP disabled, binding UDC directly")
-		tx.WriteUDC(false)
 	}
 }
 
@@ -368,52 +362,5 @@ func (tx *UsbGadgetTransaction) addReorderSymlinkChange(path string, target stri
 	tx.reorderSymlinkChanges.ParamSymlinks = append(tx.reorderSymlinkChanges.ParamSymlinks, symlink{
 		Path:   path,
 		Target: target,
-	})
-}
-
-func (tx *UsbGadgetTransaction) WriteUDC(mtpServer bool) {
-	// bound the gadget to a UDC (USB Device Controller)
-	path := path.Join(tx.kvmGadgetPath, "UDC")
-	if mtpServer {
-		tx.addFileChange("udc", RequestedFileChange{
-			Key:             "udc",
-			Path:            path,
-			ExpectedState:   FileStateFileContentMatch,
-			ExpectedContent: []byte(tx.udc),
-			DependsOn:       []string{"mtp"},
-			Description:     "write UDC",
-		})
-	} else {
-		tx.addFileChange("udc", RequestedFileChange{
-			Key:             "udc",
-			Path:            path,
-			ExpectedState:   FileStateFileContentMatch,
-			ExpectedContent: []byte(tx.udc),
-			DependsOn:       []string{"reorder-symlinks"},
-			Description:     "write UDC",
-		})
-	}
-}
-
-func (tx *UsbGadgetTransaction) RebindUsb(ignoreUnbindError bool) {
-	unbindPath := path.Join(tx.dwc3Path, "unbind")
-	bindPath := path.Join(tx.dwc3Path, "bind")
-
-	// remove the gadget from the UDC
-	tx.addFileChange("udc", RequestedFileChange{
-		Path:            unbindPath,
-		ExpectedState:   FileStateFileWrite,
-		ExpectedContent: []byte(tx.udc),
-		Description:     "unbind UDC",
-		DependsOn:       []string{"udc"},
-		IgnoreErrors:    ignoreUnbindError,
-	})
-	// bind the gadget to the UDC
-	tx.addFileChange("udc", RequestedFileChange{
-		Path:            bindPath,
-		ExpectedState:   FileStateFileWrite,
-		ExpectedContent: []byte(tx.udc),
-		Description:     "bind UDC",
-		DependsOn:       []string{unbindPath},
 	})
 }

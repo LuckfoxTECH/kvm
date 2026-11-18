@@ -5,6 +5,7 @@ import RefreshSvg from "@assets/second/refresh.svg?react";
 
 import { useHidStore } from "@/hooks/stores";
 import { useJsonRpc } from "@/hooks/useJsonRpc";
+import { useUsbDeviceConfigStore } from "@/hooks/usbDeviceConfig";
 import { bumpUsbEmulationEpoch, currentUsbEmulationEpoch } from "@/hooks/usbStateEpoch";
 import notifications from "@/notifications";
 import { StatusPanelRow, StatusPanelSection } from "@/layout/core/bar_bottom/StatusPanel";
@@ -57,7 +58,7 @@ export default function UsbFunctionsPanel({ extended, dim = false }: UsbFunction
   }, [send, setUsbEmulationEnabled]);
 
   const handleReinitialize = useCallback(() => {
-    if (isReinitializingGadget) return;
+    if (dim || isReinitializingGadget || useUsbDeviceConfigStore.getState().loading) return;
     setIsReinitializingGadget(true);
     send("reinitializeUsbGadget", {}, resp => {
       setIsReinitializingGadget(false);
@@ -69,10 +70,11 @@ export default function UsbFunctionsPanel({ extended, dim = false }: UsbFunction
       }
       notifications.success("USB Gadget reinitialized successfully");
     });
-  }, [isReinitializingGadget, send, setIsReinitializingGadget]);
+  }, [dim, isReinitializingGadget, send, setIsReinitializingGadget]);
 
   const handleEmulationToggle = useCallback(
     (enabled: boolean) => {
+      if (dim || isReinitializingGadget || useUsbDeviceConfigStore.getState().loading) return;
       // Bump before the request so any emulation query still in flight is
       // stale by definition: it cannot describe the state this switch sets.
       bumpUsbEmulationEpoch();
@@ -87,11 +89,12 @@ export default function UsbFunctionsPanel({ extended, dim = false }: UsbFunction
         setUsbEmulationEnabled(enabled);
       });
     },
-    [send, setUsbEmulationEnabled],
+    [dim, isReinitializingGadget, send, setUsbEmulationEnabled],
   );
 
   const handleEnhancedDetectionToggle = useCallback(
     (enabled: boolean) => {
+      if (dim) return;
       send("setUsbEnhancedDetection", { enabled }, resp => {
         if ("error" in resp) {
           notifications.error(
@@ -102,7 +105,7 @@ export default function UsbFunctionsPanel({ extended, dim = false }: UsbFunction
         setEnhancedDetection(enabled);
       });
     },
-    [send],
+    [dim, send],
   );
 
   const checkbox = (checked: boolean, onChange: (next: boolean) => void) => (

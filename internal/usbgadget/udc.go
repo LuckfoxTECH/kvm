@@ -215,6 +215,12 @@ func (u *UsbGadget) RecoverUdcAttachment() error {
 	u.configLock.Lock()
 	defer u.configLock.Unlock()
 
+	// A watchdog task may have been admitted just before shutdown. The intent
+	// must be checked under the same lock as DisableEmulation.
+	if !u.emulationEnabled {
+		return nil
+	}
+
 	// Re-attaching recreates the hidg nodes, so this path takes the same
 	// exclusion a controller rebind takes. Without it an in-flight open or a
 	// cached mouse descriptor from the previous generation survives into the
@@ -327,6 +333,12 @@ func (u *UsbGadget) UnbindUDC() error {
 }
 
 func (u *UsbGadget) UnbindUDCToDWC3() error {
+	if _, err := os.Stat(path.Join(dwc3Path, u.udc)); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("error checking USB controller binding: %w", err)
+	}
 	err := os.WriteFile(path.Join(dwc3Path, "unbind"), []byte(u.udc), 0644)
 	if err != nil {
 		return fmt.Errorf("error unbinding UDC: %w", err)

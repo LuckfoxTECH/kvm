@@ -125,12 +125,12 @@ const umtprdPath = "/usr/sbin/umtprd"
 
 var defaultLogger = logging.GetSubsystemLogger("usbgadget")
 
-// NewUsbGadget creates a new UsbGadget.
-func NewUsbGadget(name string, enabledDevices *Devices, config *Config, logger *zerolog.Logger) *UsbGadget {
-	return newUsbGadget(name, defaultGadgetConfig, enabledDevices, config, logger)
+// NewUsbGadget initializes the configuration with the user's attachment intent.
+func NewUsbGadget(name string, enabledDevices *Devices, config *Config, emulationEnabled bool, logger *zerolog.Logger) *UsbGadget {
+	return newUsbGadget(name, defaultGadgetConfig, enabledDevices, config, emulationEnabled, logger)
 }
 
-func newUsbGadget(name string, configMap map[string]gadgetConfigItem, enabledDevices *Devices, config *Config, logger *zerolog.Logger) *UsbGadget {
+func newUsbGadget(name string, configMap map[string]gadgetConfigItem, enabledDevices *Devices, config *Config, emulationEnabled bool, logger *zerolog.Logger) *UsbGadget {
 	if logger == nil {
 		logger = defaultLogger
 	}
@@ -151,7 +151,7 @@ func newUsbGadget(name string, configMap map[string]gadgetConfigItem, enabledDev
 		configC1Path:        path.Join(gadgetPath, name, "configs/c.1"),
 		configMap:           configMap,
 		customConfig:        *config,
-		emulationEnabled:    true,
+		emulationEnabled:    emulationEnabled,
 		configLock:          sync.Mutex{},
 		keyboardLock:        sync.Mutex{},
 		absMouseLock:        sync.Mutex{},
@@ -183,6 +183,12 @@ func newUsbGadget(name string, configMap map[string]gadgetConfigItem, enabledDev
 // InitError reports why the gadget could not be built, or nil when it was built.
 func (u *UsbGadget) InitError() error {
 	return u.initErr
+}
+
+func (u *UsbGadget) EmulationEnabled() bool {
+	u.configLock.Lock()
+	defer u.configLock.Unlock()
+	return u.emulationEnabled
 }
 
 // HasKeyboard reports whether the keyboard HID function is part of the current

@@ -26,6 +26,7 @@ import SettingsModal from "@/layout/components_setting";
 import  { MacroMoreList } from "@/layout/components_side/Macros/MacroTopBar";
 import { useMacrosSideTitleState , useHidStore, useMouseStore, useSettingsStore, useUiStore } from "@/hooks/stores";
 import { useChangeInputMode } from "@/layout/components_bottom/usbepmode/useUsbEpModeData";
+import { useUsbDeviceConfigStore } from "@/hooks/usbDeviceConfig";
 import MobileTerminal from "@/layout/components_bottom/terminal/index.mobile";
 import { dark_bg_desktop, dark_bg_style_fun } from "@/layout/theme_color";
 import PowerControl from "@/layout/components_side/Power";
@@ -88,6 +89,7 @@ export default function MobileDesktop({ isFullscreen }: { isFullscreen?: number 
 
   const forceHttp = useSettingsStore(state => state.forceHttp);
   const changeInputMode = useChangeInputMode();
+  const changingUsbConfig = useUsbDeviceConfigStore(state => state.loading);
   const mouseX = useMouseStore(state => state.mouseX);
   const mouseY = useMouseStore(state => state.mouseY);
   const allowTapToOpenVirtualKeyboard = useHidStore(state => state.allowTapToOpenVirtualKeyboard);
@@ -311,7 +313,7 @@ export default function MobileDesktop({ isFullscreen }: { isFullscreen?: number 
                     <VirtualMouseOverlay
                       isDark={isDark}
                       toolsHidden={mobileToolsHidden}
-                      disabled={isReinitializingGadget}
+                        disabled={isReinitializingGadget || changingUsbConfig}
                       isTouchGestureEnabled={isTouchGestureEnabled}
                       onToggleTouchGesture={() => setIsTouchGestureEnabled(!isTouchGestureEnabled)}
                       onResetView={() => touchZoom.resetTransform()}

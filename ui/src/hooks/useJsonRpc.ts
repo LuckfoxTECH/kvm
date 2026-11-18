@@ -136,7 +136,14 @@ export function useJsonRpc(onRequest?: (payload: JsonRpcRequest) => void) {
         return;
       }
 
-      if (rpcDataChannel?.readyState !== "open") return;
+      if (rpcDataChannel?.readyState !== "open") {
+        callback?.({
+          jsonrpc: "2.0",
+          error: { code: -32000, message: "RPC data channel is not open" },
+          id: ++requestCounter,
+        });
+        return;
+      }
       requestCounter++;
       const payload = { jsonrpc: "2.0", method, params, id: requestCounter };
       // Store the callback if it exists

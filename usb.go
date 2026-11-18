@@ -182,6 +182,7 @@ func initUsbGadget() {
 		"kvm",
 		config.UsbDevices,
 		config.UsbConfig,
+		config.UsbEmulationEnabled,
 		usbLogger,
 	)
 
@@ -239,11 +240,12 @@ func startUsbWatchdog() {
 }
 
 func runUsbWatchdogTick() {
-	if gadget == nil || !config.UsbEmulationEnabled {
+	currentGadget := gadget
+	if currentGadget == nil || !currentGadget.EmulationEnabled() {
 		return
 	}
 
-	bound, err := gadget.IsUDCBound()
+	bound, err := currentGadget.IsUDCBound()
 	if err != nil {
 		usbLogger.Warn().Err(err).Msg("USB watchdog: failed to read gadget attachment")
 		return
@@ -253,7 +255,7 @@ func runUsbWatchdogTick() {
 	}
 
 	usbLogger.Warn().Msg("USB watchdog: gadget is detached while emulation is enabled, re-attaching")
-	if err := gadget.RecoverUdcAttachment(); err != nil {
+	if err := currentGadget.RecoverUdcAttachment(); err != nil {
 		usbLogger.Error().Err(err).Msg("USB watchdog: failed to re-attach gadget")
 	}
 }
@@ -738,14 +740,18 @@ func rpcReinitializeUsbGadget() error {
 		}
 	}
 
-	// Close stale HID file descriptors before recreating the gadget.
-	gadget.ResetHIDFiles()
+	// Retire the old instance under its lifecycle lock. A queued watchdog task
+	// must not resurrect it after a replacement has been constructed.
+	if err := gadget.DisableEmulation(); err != nil {
+		return fmt.Errorf("failed to detach USB gadget before reinitialization: %w", err)
+	}
 
 	// Recreate the gadget instance similar to program restart
 	gadget = usbgadget.NewUsbGadget(
 		"kvm",
 		config.UsbDevices,
 		config.UsbConfig,
+		config.UsbEmulationEnabled,
 		usbLogger,
 	)
 
@@ -764,9 +770,11 @@ func rpcReinitializeUsbGadget() error {
 	})
 	gadget.SetOnHidDeviceMissing(onHidDeviceMissing)
 
-	// Reopen keyboard HID file
-	if err := gadget.OpenKeyboardHidFile(); err != nil {
-		usbLogger.Warn().Err(err).Msg("failed to open keyboard hid file after reinit")
+	// A deliberately detached gadget has no HID nodes to reopen.
+	if config.UsbEmulationEnabled {
+		if err := gadget.OpenKeyboardHidFile(); err != nil {
+			usbLogger.Warn().Err(err).Msg("failed to open keyboard hid file after reinit")
+		}
 	}
 
 	// Force a USB state update notification

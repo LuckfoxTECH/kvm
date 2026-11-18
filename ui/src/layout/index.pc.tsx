@@ -44,7 +44,6 @@ import {
   PeerConnectionDisconnectedOverlay,
 } from "@components/VideoOverlay";
 import { FeatureFlagProvider } from "@/providers/FeatureFlagProvider";
-import notifications from "@/notifications";
 import BarTop from "@/layout/core/bar_top/index";
 import BottomBar from "@/layout/core/bar_bottom/index";
 import { DeviceStatus } from "@routes/login_page/index";
@@ -759,7 +758,7 @@ export default function PCHome() {
   const [sessionInvalidated, setSessionInvalidated] = useState(false);
   const { navigateTo } = useDeviceUiNavigation();
 
-  function onJsonRpcRequest(resp: JsonRpcRequest) {
+  const onJsonRpcRequest = useCallback((resp: JsonRpcRequest) => {
     if (resp.method === "otherSessionConnected") {
       navigateTo("/other-session");
     }
@@ -822,7 +821,19 @@ export default function PCHome() {
         setHasUpdated(true);
       }
     }
-  }
+  }, [
+    navigateTo,
+    setSessionInvalidated,
+    setUsbState,
+    setHdmiState,
+    setVideoInput,
+    setNetworkState,
+    setKeyboardLedState,
+    setKeyboardLedStateSyncAvailable,
+    setKeysDownState,
+    setOtaState,
+    setHasUpdated,
+  ]);
 
   const rpcDataChannel = useRTCStore(state => state.rpcDataChannel);
   const [send] = useJsonRpc(onJsonRpcRequest);
@@ -998,13 +1009,22 @@ export default function PCHome() {
   const setAppVersion = useDeviceStore(state => state.setAppVersion);
   const setSystemVersion = useDeviceStore(state => state.setSystemVersion);
   const [lowSystemVersionPromptDismissed, setLowSystemVersionPromptDismissed] = useState(false);
+  const versionRequestInFlight = useRef<{ channel: RTCDataChannel | null; http: boolean } | null>(null);
 
   useEffect(() => {
     if (appVersion && systemVersion) return;
+    if (!forceHttp && rpcDataChannel?.readyState !== "open") return;
+    const pending = versionRequestInFlight.current;
+    if (pending?.channel === rpcDataChannel && pending.http === forceHttp) return;
+    const request = { channel: rpcDataChannel, http: forceHttp };
+    versionRequestInFlight.current = request;
 
     send("getLocalUpdateStatus", {}, async resp => {
+      // A response from the previous connection must not finish a newer query.
+      if (versionRequestInFlight.current !== request) return;
+      versionRequestInFlight.current = null;
       if ("error" in resp) {
-        notifications.error(`Failed to get device version: ${resp.error}`);
+        console.error("Failed to get device version:", resp.error);
         return
       }
 
@@ -1012,7 +1032,7 @@ export default function PCHome() {
       setAppVersion(result.appVersion);
       setSystemVersion(result.systemVersion);
     });
-  }, [appVersion, send, setAppVersion, setSystemVersion, systemVersion]);
+  }, [appVersion, forceHttp, rpcDataChannel, send, setAppVersion, setSystemVersion, systemVersion]);
 
   const isSystemVersionTooLow = useMemo(() => {
     const baseCurrentVersion = semver.coerce(systemVersion ?? "")?.version;

@@ -19,7 +19,7 @@ interface UsbEpModeSelectMobileProps {
   audioMode: string;
   onUsbEpModeChange: (newMode: string) => void;
   onUsbConfigChange: (devices: UsbDeviceConfig) => void;
-  onAudioModeChange: (mode: string) => void;
+  onAudioModeChange: (mode: string, reloadPage?: boolean) => void;
 }
 
 // UsbEpModeSelectMobile is the phone sized USB drawer. It mirrors the desktop
@@ -49,7 +49,7 @@ export const UsbEpModeSelectMobile: React.FC<UsbEpModeSelectMobileProps> = ({
         audio: true,
         mtp: false,
       });
-      onAudioModeChange("usb");
+      onAudioModeChange("usb", false);
     } else if (newMode === "mtp") {
       onUsbConfigChange({
         ...usbDeviceConfig,
@@ -57,7 +57,7 @@ export const UsbEpModeSelectMobile: React.FC<UsbEpModeSelectMobileProps> = ({
         mtp: true,
       });
       if (audioMode !== "disabled") {
-        onAudioModeChange("disabled");
+        onAudioModeChange("disabled", false);
       }
     } else {
       onUsbConfigChange({
@@ -66,7 +66,7 @@ export const UsbEpModeSelectMobile: React.FC<UsbEpModeSelectMobileProps> = ({
         mtp: false,
       });
       if (audioMode !== "disabled") {
-        onAudioModeChange("disabled");
+        onAudioModeChange("disabled", false);
       }
     }
   };
@@ -99,6 +99,7 @@ export const UsbEpModeSelectMobile: React.FC<UsbEpModeSelectMobileProps> = ({
         minWidth={0}
       >
         <UsbFunctionsPanel
+          dim={loading}
           extended={
             <>
               {modeOptions.map(option => (

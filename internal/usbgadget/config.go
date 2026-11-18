@@ -2,6 +2,7 @@ package usbgadget
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -194,14 +195,41 @@ func (u *UsbGadget) SetGadgetConfig(config *Config) {
 	u.loadGadgetConfig()
 }
 
-// SetEmulationEnabled records whether the user wants the gadget attached to the
-// controller. Configuration writes consult it, so changing device settings while
-// emulation is off cannot put the device back on the host bus.
-func (u *UsbGadget) SetEmulationEnabled(enabled bool) {
+// DisableEmulation serializes shutdown with configuration and watchdog recovery.
+func (u *UsbGadget) DisableEmulation() error {
 	u.configLock.Lock()
 	defer u.configLock.Unlock()
 
-	u.emulationEnabled = enabled
+	u.emulationEnabled = false
+	return u.withHIDRebind(u.detachEmulation)
+}
+
+func (u *UsbGadget) detachEmulation() error {
+	u.stopMtpDaemon()
+	gadgetErr := u.UnbindUDC()
+	controllerErr := u.UnbindUDCToDWC3()
+	return errors.Join(gadgetErr, controllerErr)
+}
+
+// EnableEmulation attaches only after the entire configuration is ready.
+func (u *UsbGadget) EnableEmulation() error {
+	u.configLock.Lock()
+	defer u.configLock.Unlock()
+
+	u.emulationEnabled = true
+	if err := u.configureUsbGadget(true); err != nil {
+		u.emulationEnabled = false
+		// A failed configuration may already have restored an attachment.
+		// Do not leave that attachment running under a disabled intent.
+		if cleanupErr := u.withHIDRebind(u.detachEmulation); cleanupErr != nil {
+			return errors.Join(err, fmt.Errorf("failed to detach after enable failure: %w", cleanupErr))
+		}
+		return err
+	}
+	if err := u.OpenKeyboardHidFile(); err != nil {
+		u.log.Warn().Err(err).Msg("failed to reopen keyboard hid file after enable")
+	}
+	return nil
 }
 
 // NormalizeInputMode enforces the one-pointer-mode rule. A mode that was just
@@ -412,8 +440,10 @@ func (u *UsbGadget) Init() error {
 	// Configuring the gadget recreates the hidg nodes and drops the descriptors
 	// that pointed at the previous generation, so the keyboard has to be
 	// reacquired here rather than waiting for the next report to notice.
-	if err := u.OpenKeyboardHidFile(); err != nil {
-		u.log.Warn().Err(err).Msg("failed to open keyboard hid file after init")
+	if u.emulationEnabled {
+		if err := u.OpenKeyboardHidFile(); err != nil {
+			u.log.Warn().Err(err).Msg("failed to open keyboard hid file after init")
+		}
 	}
 
 	return nil
@@ -476,8 +506,10 @@ func (u *UsbGadget) UpdateGadgetConfig() error {
 	// Same reason as in Init: the rebind recreated the hidg nodes, and nothing
 	// else reopens the keyboard on this path, so the input devices stayed dead
 	// after a config change that otherwise succeeded.
-	if err := u.OpenKeyboardHidFile(); err != nil {
-		u.log.Warn().Err(err).Msg("failed to reopen keyboard hid file after config update")
+	if u.emulationEnabled {
+		if err := u.OpenKeyboardHidFile(); err != nil {
+			u.log.Warn().Err(err).Msg("failed to reopen keyboard hid file after config update")
+		}
 	}
 
 	return nil
@@ -489,13 +521,9 @@ func (u *UsbGadget) configureUsbGadget(resetUsb bool) error {
 		Msg("configuring USB gadget via transaction")
 
 	return u.withHIDRebind(func() error {
-		// The rebind below unbinds every function, functionfs included, which
-		// makes the running umtprd lose ep0 and exit. Stopping it up front lets
-		// MountFunctionFS start a fresh instance inside the transaction, so the
-		// attach that follows finds descriptors again instead of failing with
-		// -ENOTSUPP from _ffs_func_bind().
-		if resetUsb && u.isGadgetConfigItemEnabled("mtp") {
-			u.stopMtpDaemon()
+		u.stopMtpDaemon()
+		if err := u.ensureGadgetUnbound(); err != nil {
+			return err
 		}
 
 		err := u.WithTransaction(func() error {
@@ -508,28 +536,34 @@ func (u *UsbGadget) configureUsbGadget(resetUsb bool) error {
 			u.log.Info().Msg("Transaction: Writing gadget configuration")
 			u.tx.WriteGadgetConfig()
 
-			if resetUsb {
-				u.log.Info().Msg("Transaction: Rebinding USB")
-				u.tx.RebindUsb(true)
-			}
 			return nil
 		})
 		if err == nil {
-			// With emulation off the configfs writes above are still wanted, but
-			// nothing may attach the gadget: the controller is deliberately left
-			// unbound, and repairing the attachment here would undo that.
 			if !u.emulationEnabled {
-				return nil
+				return u.UnbindUDCToDWC3()
 			}
 
-			// The transaction reports a failed attach but cannot undo the configfs
-			// state it leaves behind, and a re-bound controller does not pick the
-			// gadget up again on its own. Repair both halves before returning.
+			// The transaction only writes configuration. Controller registration
+			// and attachment happen afterwards, never against a half-written gadget.
+			if resetUsb {
+				if err := u.rebindUsb(true); err != nil {
+					return err
+				}
+			}
 			if err := u.ensureControllerBound(); err != nil {
 				return err
 			}
 
-			return u.verifyUdcAttachment()
+			if attachErr := u.BindUDC(); attachErr != nil {
+				// Unlike a configuration failure, this can be recovered without
+				// claiming that an unfinished transaction succeeded.
+				u.log.Warn().Err(attachErr).Msg("configured gadget failed to attach, rebinding controller")
+				if rebindErr := u.rebindUsb(true); rebindErr != nil {
+					return fmt.Errorf("failed to rebind controller after attach failure: %w", rebindErr)
+				}
+				return u.BindUDC()
+			}
+			return nil
 		}
 
 		// A failed transaction leaves configfs half applied and can drop the
