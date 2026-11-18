@@ -30,7 +30,8 @@ import {
   useSettingsStore,
   BacklightSettings,
  useVpnStore } from "@/hooks/stores";
-import { applyVideoInputState, type VideoInputStatePayload } from "@/hooks/videoInputState";
+import { getDeviceStatusGeneration, handleDeviceStatusEvent, useDeviceStatusSync } from "@/hooks/useDeviceStatusSync";
+import { useRemoteTunnels } from "@/hooks/useRemoteTunnels";
 import { registerVideoReconnect } from "@/hooks/videoSession";
 import { JsonRpcRequest, useJsonRpc, resetHttpSessionId } from "@/hooks/useJsonRpc";
 import { doRpcHidHandshake } from "@/hooks/useHidRpc";
@@ -745,10 +746,6 @@ export default function PCHome() {
 
   const setNetworkState = useNetworkStateStore(state => state.setNetworkState);
 
-  const setUsbState = useHidStore(state => state.setUsbState);
-  const setHdmiState = useVideoStore(state => state.setHdmiState);
-  const setVideoInput = useVideoStore(state => state.setVideoInput);
-
   const setKeyboardLedState = useHidStore(state => state.setKeyboardLedState);
   const setKeysDownState = useHidStore(state => state.setKeysDownState);
 
@@ -769,13 +766,7 @@ export default function PCHome() {
       return;
     }
 
-    if (resp.method === "usbState") {
-      setUsbState(resp.params as unknown as HidState["usbState"]);
-    }
-
-    if (resp.method === "videoInputState") {
-      applyVideoInputState(resp.params as VideoInputStatePayload, setHdmiState, setVideoInput);
-    }
+    if (handleDeviceStatusEvent(resp)) return;
 
     if (resp.method === "networkState") {
       console.log("Setting network state", resp.params);
@@ -824,9 +815,6 @@ export default function PCHome() {
   }, [
     navigateTo,
     setSessionInvalidated,
-    setUsbState,
-    setHdmiState,
-    setVideoInput,
     setNetworkState,
     setKeyboardLedState,
     setKeyboardLedStateSyncAvailable,
@@ -837,11 +825,19 @@ export default function PCHome() {
 
   const rpcDataChannel = useRTCStore(state => state.rpcDataChannel);
   const [send] = useJsonRpc(onJsonRpcRequest);
+  useDeviceStatusSync(send, !sessionInvalidated);
+  useRemoteTunnels(!sessionInvalidated);
 
   const updateVpnStates = useCallback(() => {
+    if (sessionInvalidated || (!forceHttp && rpcDataChannel?.readyState !== "open")) return;
+    const generation = getDeviceStatusGeneration();
     // TailScaleState
     send("getTailScaleSettings", {}, resp => {
-      if ("error" in resp) return;
+      if (generation !== getDeviceStatusGeneration()) return;
+      if ("error" in resp) {
+        setTailScaleConnectionState("disconnected");
+        return;
+      }
       const result = resp.result as TailScaleResponse;
       const validState = ["closed", "connecting", "connected", "disconnected", "logined"].includes(result.state)
         ? result.state as "closed" | "connecting" | "connected" | "disconnected" | "logined"
@@ -854,9 +850,12 @@ export default function PCHome() {
     });
 
     // ZeroTier
-    if (zeroTierConnectionState !== "connecting" && zeroTierConnectionState !== "closed") {
-      send("getZeroTierSettings", {}, resp => {
-        if ("error" in resp) return;
+    send("getZeroTierSettings", {}, resp => {
+        if (generation !== getDeviceStatusGeneration()) return;
+        if ("error" in resp) {
+          setZeroTierConnectionState("disconnected");
+          return;
+        }
         const result = resp.result as ZeroTierResponse;
         const validState = ["closed", "connecting", "connected", "disconnected", "logined"].includes(result.state)
           ? result.state as "closed" | "connecting" | "connected" | "disconnected" | "logined"
@@ -864,8 +863,7 @@ export default function PCHome() {
         setZeroTierConnectionState(validState);
         setZeroTierNetworkID(result.networkID);
         setZeroTierIP(result.ip);
-      });
-    }
+    });
   }, [
     send,
     setTailScaleConnectionState,
@@ -875,44 +873,17 @@ export default function PCHome() {
     setZeroTierConnectionState,
     setZeroTierIP,
     setZeroTierNetworkID,
-    zeroTierConnectionState,
+    forceHttp,
+    rpcDataChannel,
+    sessionInvalidated,
   ]);
 
   useEffect(() => {
     updateVpnStates();
-  }, [updateVpnStates]);
+    rpcDataChannel?.addEventListener("open", updateVpnStates);
+    return () => rpcDataChannel?.removeEventListener("open", updateVpnStates);
+  }, [rpcDataChannel, updateVpnStates]);
   useInterval(updateVpnStates, 5000);
-
-  const updateUsbState = useCallback(() => {
-    send("getUSBState", {}, resp => {
-      if ("error" in resp) return;
-      setUsbState(resp.result as HidState["usbState"]);
-    });
-  }, [send, setUsbState]);
-
-  const updateVideoState = useCallback(() => {
-    send("getVideoState", {}, resp => {
-      if ("error" in resp) return;
-      applyVideoInputState(resp.result as VideoInputStatePayload, setHdmiState, setVideoInput);
-    });
-  }, [send, setHdmiState, setVideoInput]);
-
-  useEffect(() => {
-    if (rpcDataChannel?.readyState !== "open") return;
-    updateVideoState();
-    updateVpnStates();
-  }, [rpcDataChannel?.readyState, updateVideoState]);
-
-  useEffect(() => {
-    if (!forceHttp) return;
-    updateVideoState();
-    updateUsbState();
-  }, [forceHttp, updateUsbState, updateVideoState]);
-
-  useInterval(() => {
-    updateVideoState();
-    updateUsbState();
-  }, forceHttp ? 1000 : null);
 
   // request keyboard led state from the device
   useEffect(() => {

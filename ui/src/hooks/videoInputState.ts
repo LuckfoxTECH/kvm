@@ -1,4 +1,12 @@
-import type { VideoState } from "@/hooks/stores";
+import { useVideoStore, type VideoState } from "@/hooks/stores";
+
+let revision = 0;
+export const getVideoInputStateRevision = () => revision;
+
+export function invalidateVideoInputState() {
+  revision++;
+  useVideoStore.setState({ hdmiState: "unknown", inputWidth: 0, inputHeight: 0, inputFps: 0 });
+}
 
 // Shape of the device's VideoInputState struct (video.go). Both the
 // "videoInputState" event and the getVideoState RPC carry the same payload.
@@ -20,10 +28,11 @@ export function applyVideoInputState(
   setVideoInput: VideoState["setVideoInput"],
 ) {
   if (!payload) return;
+  revision++;
   setHdmiState(payload as Parameters<VideoState["setHdmiState"]>[0]);
   setVideoInput({
-    width: payload.width ?? 0,
-    height: payload.height ?? 0,
-    fps: payload.frame_per_second ?? 0,
+    width: payload.ready ? payload.width ?? 0 : 0,
+    height: payload.ready ? payload.height ?? 0 : 0,
+    fps: payload.ready ? payload.frame_per_second ?? 0 : 0,
   });
 }

@@ -3,7 +3,7 @@ import { useReactAt } from "i18n-auto-extractor/react";
 import NetworkSVG from "@assets/second/network.svg?react";
 
 import { useUiStore, useVpnStore, type TunnelEntry, type TunnelKey } from "@/hooks/stores";
-import { useRemoteTunnels } from "@/hooks/useRemoteTunnels";
+import { STATUS_COLORS } from "@/hooks/connectionStatus";
 import { StatusPanel, StatusPanelRow } from "@/layout/core/bar_bottom/StatusPanel";
 
 export interface RemoteStatusPanelProps {
@@ -26,8 +26,8 @@ const STATE_LABEL: Record<string, string> = {
   disabled: "Disabled",
 };
 
-const GREEN = "rgba(0, 205, 27, 1)";
-const GREY = "rgba(205, 205, 205, 1)";
+const GREEN = STATUS_COLORS.ok;
+const GREY = STATUS_COLORS.idle;
 
 function tunnelUp(state?: string) {
   return state === "connected" || state === "logined";
@@ -36,9 +36,7 @@ function tunnelUp(state?: string) {
 // remoteIconColor colors the network icon in front of the Remote button. A
 // single tunnel is enough to make remote access possible, so the icon turns
 // green as soon as any overlay network is up, and stays grey when none is
-// connected. TailScale and ZeroTier are always known; the remaining tunnels only
-// report while the drawer has been opened at least once, so before that the icon
-// reflects the two built-in ones only.
+// connected. Tunnel status is refreshed by the layout even while drawers are closed.
 export function remoteIconColor(
   tailScaleState?: string,
   zeroTierState?: string,
@@ -47,6 +45,15 @@ export function remoteIconColor(
   if (tunnelUp(tailScaleState) || tunnelUp(zeroTierState)) return GREEN;
   if (tunnelEntries && Object.values(tunnelEntries).some(entry => entry?.up)) return GREEN;
   return GREY;
+}
+
+// Keep the compatibility export on the same colour rule as the icon.
+export function remoteTextColor(
+  tailScaleState?: string,
+  zeroTierState?: string,
+  tunnelEntries?: Partial<Record<TunnelKey, TunnelEntry>>,
+): string {
+  return remoteIconColor(tailScaleState, zeroTierState, tunnelEntries);
 }
 
 interface TunnelRow {
@@ -63,14 +70,9 @@ interface TunnelRow {
 export default function RemoteStatusPanel({
   tailScaleState,
   zeroTierState,
-  active = true,
 }: RemoteStatusPanelProps) {
   const { $at } = useReactAt();
   const tunnelEntries = useVpnStore(state => state.tunnelEntries);
-
-  // On the desktop bar the panel content only mounts while the drawer is open.
-  // The mobile drawer keeps its children mounted, so it passes `active` instead.
-  useRemoteTunnels(active);
 
   const flagRow = (key: TunnelKey, name: string): TunnelRow => {
     const entry = tunnelEntries[key];

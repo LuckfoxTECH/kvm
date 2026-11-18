@@ -5,6 +5,7 @@ import { cx } from "@/cva.config";
 interface Props {
   title: string;
   status: string;
+  statusColor?: string;
   icon?: React.FC<{ className: string | undefined }>;
   iconClassName?: string;
   statusIndicatorClassName?: string;
@@ -13,12 +14,16 @@ interface Props {
 export default function StatusCard({
   title,
   status,
+  statusColor,
   icon: Icon,
   iconClassName,
   statusIndicatorClassName,
 }: Props) {
   return (
-    <div className="flex items-center gap-x-3 rounded-md border bg-white dark:border-slate-600 dark:bg-slate-800 dark:text-white border-slate-800/20 px-2 py-1.5">
+    <div
+      className="flex items-center gap-x-3 rounded-md border bg-white dark:border-slate-600 dark:bg-slate-800 dark:text-white border-slate-800/20 px-2 py-1.5"
+      style={statusColor ? { color: statusColor } : undefined}
+    >
       {Icon ? (
         <span>
           <Icon className={cx(iconClassName, "shrink-0")} />
@@ -32,6 +37,7 @@ export default function StatusCard({
         <div className="text-xs leading-none">
           <div className="flex items-center gap-x-1">
             <div
+              style={statusColor ? { backgroundColor: statusColor, borderColor: statusColor } : undefined}
               className={cx(
                 "h-2 w-2 rounded-full border transition",
                 statusIndicatorClassName,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useRef } from "react";
 
 import { useRTCStore, useSettingsStore } from "@/hooks/stores";
 
@@ -66,6 +66,8 @@ export function resetHttpSessionId() {
 }
 
 export function useJsonRpc(onRequest?: (payload: JsonRpcRequest) => void) {
+  const onRequestRef = useRef(onRequest);
+  onRequestRef.current = onRequest;
   const rpcDataChannel = useRTCStore(state => state.rpcDataChannel);
   const forceHttp = useSettingsStore(state => state.forceHttp);
 
@@ -104,7 +106,7 @@ export function useJsonRpc(onRequest?: (payload: JsonRpcRequest) => void) {
               window.location.href = currentUrl.toString();
               return;
             }
-            if (onRequest) onRequest(event);
+            onRequestRef.current?.(event);
           };
 
           if (data && typeof data === "object" && ("response" in data || "event" in data)) {
@@ -151,7 +153,7 @@ export function useJsonRpc(onRequest?: (payload: JsonRpcRequest) => void) {
 
       rpcDataChannel.send(JSON.stringify(payload));
     },
-    [rpcDataChannel, forceHttp, onRequest],
+    [rpcDataChannel, forceHttp],
   );
 
   const sendNotification = useCallback(
@@ -193,7 +195,7 @@ export function useJsonRpc(onRequest?: (payload: JsonRpcRequest) => void) {
           window.location.href = currentUrl.toString();
           return;
         }
-        if (onRequest) onRequest(payload as JsonRpcRequest);
+        onRequestRef.current?.(payload as JsonRpcRequest);
         return;
       }
 
@@ -212,7 +214,7 @@ export function useJsonRpc(onRequest?: (payload: JsonRpcRequest) => void) {
     return () => {
       rpcDataChannel.removeEventListener("message", messageHandler);
     };
-  }, [rpcDataChannel, onRequest]);
+  }, [rpcDataChannel]);
 
   return [send, sendNotification] as const;
 }

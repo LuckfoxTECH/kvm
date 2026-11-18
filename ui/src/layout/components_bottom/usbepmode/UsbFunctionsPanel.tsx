@@ -6,7 +6,7 @@ import RefreshSvg from "@assets/second/refresh.svg?react";
 import { useHidStore } from "@/hooks/stores";
 import { useJsonRpc } from "@/hooks/useJsonRpc";
 import { useUsbDeviceConfigStore } from "@/hooks/usbDeviceConfig";
-import { bumpUsbEmulationEpoch, currentUsbEmulationEpoch } from "@/hooks/usbStateEpoch";
+import { bumpUsbEmulationEpoch } from "@/hooks/usbStateEpoch";
 import notifications from "@/notifications";
 import { StatusPanelRow, StatusPanelSection } from "@/layout/core/bar_bottom/StatusPanel";
 
@@ -31,23 +31,10 @@ export default function UsbFunctionsPanel({ extended, dim = false }: UsbFunction
   const isReinitializingGadget = useHidStore(state => state.isReinitializingGadget);
   const setIsReinitializingGadget = useHidStore(state => state.setIsReinitializingGadget);
   const setUsbEmulationEnabled = useHidStore(state => state.setUsbEmulationEnabled);
-  const [emulationEnabled, setEmulationEnabled] = useState(false);
+  const emulationEnabled = useHidStore(state => state.usbEmulationEnabled);
   const [enhancedDetection, setEnhancedDetection] = useState(false);
 
   useEffect(() => {
-    const issuedAt = currentUsbEmulationEpoch();
-    send("getUsbEmulationState", {}, resp => {
-      if ("error" in resp) {
-        console.warn("Failed to load USB emulation state:", resp.error);
-        return;
-      }
-      // The switch may have been flipped while this query was in flight. Its
-      // answer then describes the state before that flip; applying it would
-      // revert the switch and close the input gates.
-      if (issuedAt !== currentUsbEmulationEpoch()) return;
-      setEmulationEnabled(resp.result as boolean);
-      setUsbEmulationEnabled(Boolean(resp.result));
-    });
     send("getUsbEnhancedDetection", {}, resp => {
       if ("error" in resp) {
         console.warn("Failed to load USB enhanced detection:", resp.error);
@@ -55,7 +42,7 @@ export default function UsbFunctionsPanel({ extended, dim = false }: UsbFunction
       }
       setEnhancedDetection(resp.result as boolean);
     });
-  }, [send, setUsbEmulationEnabled]);
+  }, [send]);
 
   const handleReinitialize = useCallback(() => {
     if (dim || isReinitializingGadget || useUsbDeviceConfigStore.getState().loading) return;
@@ -85,7 +72,6 @@ export default function UsbFunctionsPanel({ extended, dim = false }: UsbFunction
           );
           return;
         }
-        setEmulationEnabled(enabled);
         setUsbEmulationEnabled(enabled);
       });
     },

@@ -4,7 +4,8 @@ import UsbSVG from "@assets/second/usb.svg?react";
 import Usb2SVG from "@assets/second/usb2.svg?react";
 
 import { useHidStore, useSettingsStore } from "@/hooks/stores";
-import { isUsbConfigured, isUsbUsable, usbStateLabel } from "@/hooks/usbState";
+import { isUsbUsable } from "@/hooks/usbState";
+import { usbStatus } from "@/hooks/connectionStatus";
 import SharedFolders from "@/layout/components_side/SharedFolders";
 import { StatusPanel, StatusPanelRow } from "@/layout/core/bar_bottom/StatusPanel";
 import VolumeControl from "@components/VolumeControl";
@@ -72,7 +73,7 @@ export const UsbEpModeSelectMobile: React.FC<UsbEpModeSelectMobileProps> = ({
   };
 
   const usable = isUsbUsable(usbState);
-  const configured = isUsbConfigured(usbState);
+  const status = usbStatus(usbState, emulationEnabled);
   const modeOptions = USB_MODE_OPTIONS.filter(option => !forceHttp || option.value !== "uac");
 
   return (
@@ -80,7 +81,7 @@ export const UsbEpModeSelectMobile: React.FC<UsbEpModeSelectMobileProps> = ({
       <StatusPanel
         icon={
           !emulationEnabled ? (
-            <UsbSVG style={{ color: "rgba(250, 173, 20, 1)" }} />
+            <UsbSVG />
           ) : usable ? (
             <Usb2SVG />
           ) : (
@@ -88,14 +89,7 @@ export const UsbEpModeSelectMobile: React.FC<UsbEpModeSelectMobileProps> = ({
           )
         }
         title={$at("USB")}
-        badge={
-          !emulationEnabled
-            ? { text: $at("Not started"), tone: "warn" }
-            : {
-                text: $at(usbStateLabel(usbState)),
-                tone: configured ? "ok" : "idle",
-              }
-        }
+        badge={{ text: $at(status.label), tone: status.tone }}
         minWidth={0}
       >
         <UsbFunctionsPanel

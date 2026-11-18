@@ -1187,6 +1187,8 @@ func rpcSetUsbEmulationState(enabled bool) error {
 			return fmt.Errorf("failed to disable USB emulation: %w", err)
 		}
 
+		checkUSBState()
+		writeJSONRPCEvent("usbEmulationState", false, currentSession)
 		return nil
 	}
 
@@ -1210,6 +1212,8 @@ func rpcSetUsbEmulationState(enabled bool) error {
 		}
 		return err
 	}
+	checkUSBState()
+	writeJSONRPCEvent("usbEmulationState", true, currentSession)
 	return nil
 }
 

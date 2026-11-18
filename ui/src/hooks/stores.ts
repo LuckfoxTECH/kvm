@@ -355,7 +355,7 @@ export interface VideoState {
   clientHeight: number;
   setClientSize: (width: number, height: number) => void;
   setSize: (width: number, height: number) => void;
-  hdmiState: "ready" | "no_signal" | "no_lock" | "out_of_range" | "connecting";
+  hdmiState: "ready" | "no_signal" | "no_lock" | "out_of_range" | "connecting" | "unknown";
   setHdmiState: (state: {
     ready: boolean;
     error?: Extract<VideoState["hdmiState"], "no_signal" | "no_lock" | "out_of_range">;
@@ -389,7 +389,7 @@ export const useVideoStore = create<VideoState>(set => ({
   // Resolution
   setSize: (width, height) => set({ width, height }),
 
-  hdmiState: "connecting",
+  hdmiState: "unknown",
   inputWidth: 0,
   inputHeight: 0,
   inputFps: 0,

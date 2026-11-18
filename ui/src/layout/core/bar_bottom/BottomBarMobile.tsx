@@ -21,10 +21,12 @@ import {
   useRTCStore,
   useSettingsStore,
   useUiStore,
+  useVideoStore,
   useVpnStore,
 } from "@/hooks/stores";
 import { useJsonRpc } from "@/hooks/useJsonRpc";
 import { isUsbUsable } from "@/hooks/usbState";
+import { hdmiStatus, usbStatus } from "@/hooks/connectionStatus";
 import { useUsbEpModeData } from "@/layout/components_bottom/usbepmode/useUsbEpModeData";
 import { remoteIconColor } from "@/layout/core/bar_bottom/RemoteStatusPanel";
 import { keyboards } from "@/keyboardLayouts";
@@ -53,13 +55,15 @@ export default function BottomBarMobile() {
   const toggleSidebarView = useUiStore(state => state.toggleSidebarView);
   const forceHttp = useSettingsStore(state => state.forceHttp);
 
-  const peerConnectionState = useRTCStore(state => state.peerConnectionState);
+  const hdmiState = useVideoStore(state => state.hdmiState);
+  const hdmi = hdmiStatus(hdmiState);
   const tailScaleConnectionState = useVpnStore(state => state.tailScaleConnectionState);
   const zeroTierConnectionState = useVpnStore(state => state.zeroTierConnectionState);
   const tunnelEntries = useVpnStore(state => state.tunnelEntries);
   const usbState = useHidStore(state => state.usbState);
   const usbEmulationEnabled = useHidStore(state => state.usbEmulationEnabled);
   const usbActive = usbEmulationEnabled && isUsbUsable(usbState);
+  const usb = usbStatus(usbState, usbEmulationEnabled);
 
   const [hostname, setHostname] = useState("");
   const [activeTab, setActiveTab] = useState<number>(-1);
@@ -139,9 +143,10 @@ export default function BottomBarMobile() {
         <Text style={{ fontSize: 12 }}>{hostname}:</Text>
         <div onClick={() => { setDisableFocusTrap(true); toggleSidebarView("HdmiStatus"); }}>
           <ConnectionStatusButton
-            icon={peerConnectionState ? <Hdml2SVG /> : <HdmlSVG />}
+            icon={hdmiState === "ready" ? <Hdml2SVG /> : <HdmlSVG />}
             text={$at("HDMI")}
-            isActive={!!peerConnectionState}
+            isActive={hdmiState === "ready"}
+            color={hdmi.color}
           />
         </div>
         <div onClick={() => toggleSidebarView("UsbEpModeSelect")}>
@@ -149,14 +154,15 @@ export default function BottomBarMobile() {
             icon={usbActive ? <Usb2SVG /> : <UsbSVG />}
             text={$at("USB")}
             isActive={usbActive}
-            color={!usbEmulationEnabled ? "rgba(250, 173, 20, 1)" : undefined}
+            color={usb.color}
           />
         </div>
         <div onClick={() => { setDisableFocusTrap(true); toggleSidebarView("RemoteStatus"); }}>
           <ConnectionStatusButton
-            icon={<NetworkSVG style={{ color: remoteIconColor(tailScaleConnectionState, zeroTierConnectionState, tunnelEntries) }} />}
+            icon={<NetworkSVG />}
             text={$at("Remote")}
             isActive={false}
+            color={remoteIconColor(tailScaleConnectionState, zeroTierConnectionState, tunnelEntries)}
           />
         </div>
       </div>
