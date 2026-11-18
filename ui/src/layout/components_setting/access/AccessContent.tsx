@@ -17,6 +17,15 @@ import { useJsonRpc } from "@/hooks/useJsonRpc";
 import { isOnDevice } from "@/main";
 import { TextAreaWithLabel } from "@components/TextArea";
 import { ConfigTemplateField } from "./ConfigTemplateField";
+import tailscaleLogo from "@assets/logos/tailscale.png";
+import zerotierLogo from "@assets/logos/zerotier.png";
+import netbirdLogo from "@assets/logos/netbird.png";
+import wireguardLogo from "@assets/logos/wireguard.png";
+import easytierLogo from "@assets/logos/easytier.png";
+import vntLogo from "@assets/logos/vnt.png";
+import frpLogo from "@assets/logos/frp.png";
+import npsLogo from "@assets/logos/nps.png";
+import cloudflareLogo from "@assets/logos/cloudflare.png";
 import {
   EASYTIER_TOML_TEMPLATE,
   FRPC_TOML_TEMPLATE,
@@ -2105,16 +2114,16 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
         <div className="overflow-x-auto pb-2">
           <div className="flex min-w-max">
             {[
-              { id: "tailscale", label: "TailScale" },
-              { id: "zerotier", label: "ZeroTier" },
-              { id: "wireguard", label: "WireGuard" },
-              { id: "easytier", label: "EasyTier" },
-              { id: "vnt", label: "Vnt" },
-              { id: "vnt2", label: "Vnt2" },
-              { id: "cloudflared", label: "CloudFlare" },
-				      { id: "frp", label: "Frp" },
-              { id: "nps", label: "NPS" },
-				      { id: "netbird", label: "Netbird" },
+              { id: "tailscale", label: "Tailscale", logo: tailscaleLogo },
+              { id: "zerotier", label: "ZeroTier", logo: zerotierLogo },
+              { id: "wireguard", label: "WireGuard", logo: wireguardLogo },
+              { id: "easytier", label: "EasyTier", logo: easytierLogo },
+              { id: "vnt", label: "Vnt", logo: vntLogo },
+              { id: "vnt2", label: "Vnt2", logo: vntLogo },
+              { id: "cloudflared", label: "CloudFlare", logo: cloudflareLogo },
+				      { id: "frp", label: "Frp", logo: frpLogo },
+              { id: "nps", label: "NPS", logo: npsLogo },
+				      { id: "netbird", label: "NetBird", logo: netbirdLogo },
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -2128,6 +2137,23 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                   }
                 `}
               >
+                {tab.logo && (
+                  <span
+                    style={{
+                      flex: "none",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      width: 20,
+                      height: 20,
+                      borderRadius: 4,
+                      // A light chip keeps dark marks (Tailscale) readable in the dark theme.
+                      backgroundColor: "#fff",
+                    }}
+                  >
+                    <img src={tab.logo} alt="" width={16} height={16} style={{ display: "block", objectFit: "contain" }} />
+                  </span>
+                )}
                 {tab.label}
               </button>
             ))}
@@ -2173,7 +2199,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                           {/* TailScale use xEdge server - checkbox on the right */}
                           <div className="flex items-center justify-between">
                             <span className="text-sm text-slate-700 dark:text-slate-300">
-                              {$at("TailScale use xEdge server")}
+                              {$at("Tailscale use xEdge server")}
                             </span>
                             <Checkbox
                               disabled={tailScaleBusy || tailScaleConnectionState !== "disconnected"}

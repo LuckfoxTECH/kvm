@@ -31,7 +31,7 @@ import { keyboards } from "@/keyboardLayouts";
 import BottomPopoverButton from "@components/PopoverButton";
 import useUsbEpModeData from "@/layout/components_bottom/usbepmode/useUsbEpModeData";
 import BarIconButton from "@/layout/core/bar_bottom/BarIconButton";
-import RemoteStatusPanel, { remoteIconColor, remoteTextColor } from "@/layout/core/bar_bottom/RemoteStatusPanel";
+import RemoteStatusPanel, { remoteIconColor } from "@/layout/core/bar_bottom/RemoteStatusPanel";
 import UsbDrawerPanel from "@/layout/core/bar_bottom/UsbDrawerPanel";
 import NetworkSVG from "@assets/second/network.svg?react";
 import HdmiStatusPanel from "@/layout/core/bar_bottom/HdmiStatusPanel";
@@ -59,7 +59,6 @@ export default function BottomBarPC() {
   const zeroTierConnectionState = useVpnStore(state => state.zeroTierConnectionState);
   const tunnelEntries = useVpnStore(state => state.tunnelEntries);
   const remoteColor = remoteIconColor(tailScaleConnectionState, zeroTierConnectionState, tunnelEntries);
-  const remoteLabelColor = remoteTextColor(tailScaleConnectionState, zeroTierConnectionState, tunnelEntries);
   const usbState = useHidStore(state => state.usbState);
   // Emulation off means the gadget is deliberately stopped: the bar shows it in
   // the warning colour rather than as a healthy green link.
@@ -159,13 +158,10 @@ export default function BottomBarPC() {
 
             <BottomPopoverButton
               buttonIconNode={(
-                <NetworkSVG
-                  fontSize={16}
-                  style={{ color: remoteColor }}
-                />
+                <NetworkSVG fontSize={16} />
               )}
               buttonText={$at("Remote")}
-              style={{ color: remoteLabelColor ?? "inherit" }}
+              style={{ color: remoteColor }}
               align="left"
               panelContent={(
                 <RemoteStatusPanel

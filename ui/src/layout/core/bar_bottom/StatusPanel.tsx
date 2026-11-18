@@ -75,12 +75,14 @@ export interface StatusPanelRowProps {
   label: React.ReactNode;
   value?: React.ReactNode;
   onClick?: () => void;
+  /** Brand mark shown before the state dot; stays full colour in every state. */
+  logo?: string;
   /** Render a small dot in front of the label. */
   dotColor?: string;
   dim?: boolean;
 }
 
-export function StatusPanelRow({ label, value, onClick, dotColor, dim }: StatusPanelRowProps) {
+export function StatusPanelRow({ label, value, onClick, logo, dotColor, dim }: StatusPanelRowProps) {
   const { isDark } = useThemeSettings();
   const [hover, setHover] = React.useState(false);
 
@@ -100,6 +102,30 @@ export function StatusPanelRow({ label, value, onClick, dotColor, dim }: StatusP
       onMouseLeave={() => setHover(false)}
     >
       <span className="flex items-center" style={{ opacity: dim ? 0.55 : 1 }}>
+        {logo && (
+          <span
+            style={{
+              marginRight: 6,
+              flex: "none",
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              width: 20,
+              height: 20,
+              borderRadius: 4,
+              // A light chip keeps dark marks (Tailscale) readable in the dark theme.
+              backgroundColor: "#fff",
+            }}
+          >
+            <img
+              src={logo}
+              alt=""
+              width={16}
+              height={16}
+              style={{ display: "block", objectFit: "contain" }}
+            />
+          </span>
+        )}
         {dotColor && (
           <span
             style={{
