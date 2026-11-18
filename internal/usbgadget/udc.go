@@ -155,6 +155,29 @@ func (u *UsbGadget) GetUsbState(enhancedDetection bool) (state string) {
 	return state
 }
 
+// WakeHost asks the UDC to signal a remote wakeup resume towards the host.
+// The kernel's srp_store() discards the return value of usb_gadget_wakeup(), so
+// a successful write only means the request was accepted.
+func (u *UsbGadget) WakeHost() error {
+	if u.udc == "" {
+		return fmt.Errorf("no UDC bound to the gadget")
+	}
+
+	srpPath := path.Join("/sys/class/udc", u.udc, "srp")
+	if err := os.WriteFile(srpPath, []byte("1"), 0); err != nil {
+		return fmt.Errorf("write %s: %w", srpPath, err)
+	}
+
+	return nil
+}
+
+// HostLinkSuspended reports whether the host has the bus suspended. The UDC state
+// cannot answer this (see GetUsbState), so callers that need to sequence a write
+// against the resume have to ask dwc3 directly.
+func (u *UsbGadget) HostLinkSuspended() bool {
+	return usbLinkSuspended(u.udc)
+}
+
 // IsUDCBound reports whether USB emulation is actually available to the host.
 //
 // The dwc3 platform binding alone only proves the controller exists: configfs
