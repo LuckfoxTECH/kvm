@@ -13,6 +13,7 @@ const FLAG_TUNNELS: Array<{ key: TunnelKey; method: string }> = [
   { key: "vnt", method: "getVntStatus" },
   { key: "vnt2", method: "getVnt2Status" },
   { key: "frpc", method: "getFrpcStatus" },
+  { key: "npc", method: "getNpcStatus" },
   { key: "cloudflared", method: "getCloudflaredStatus" },
 ];
 

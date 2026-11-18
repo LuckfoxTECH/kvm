@@ -51,6 +51,10 @@ export interface FrpcResponse {
   running: boolean;
 }
 
+export interface NpcResponse {
+  running: boolean;
+}
+
 export interface EasyTierRunningResponse {
   running: boolean;
 }
@@ -114,7 +118,7 @@ export interface VpnAutoStartStatusResponse {
   maxRetries: number;
   lastError: string;
 }
-type ManagedVpnTool = "frpc" | "easytier" | "vnt" | "vnt2" | "cloudflared" | "netbird";
+type ManagedVpnTool = "frpc" | "npc" | "easytier" | "vnt" | "vnt2" | "cloudflared" | "netbird";
 
 export interface VpnToolSystemInfo {
   goos: string;
@@ -235,6 +239,11 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
   const [showFrpcLogModal, setShowFrpcLogModal] = useState(false);
   const [frpcRunningStatus, setFrpcRunningStatus] = useState<FrpcResponse>({ running: false });
   
+  const [npcArgs, setNpcArgs] = useState<string>("");
+  const [npcLog, setNpcLog] = useState<string>("");
+  const [showNpcLogModal, setShowNpcLogModal] = useState(false);
+  const [npcRunningStatus, setNpcRunningStatus] = useState<NpcResponse>({ running: false });
+
   const [tempEasyTierNetworkName, setTempEasyTierNetworkName] = useState("");
   const [tempEasyTierNetworkSecret, setTempEasyTierNetworkSecret] = useState("");
   const [tempEasyTierNetworkNodeMode, setTempEasyTierNetworkNodeMode] = useState("default");
@@ -343,6 +352,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
   const [vpnToolInstallTaskMap, setVpnToolInstallTaskMap] = useState<Record<string, VpnToolInstallTask>>({});
   const [vpnToolInstallPanelOpenMap, setVpnToolInstallPanelOpenMap] = useState<Record<string, boolean>>({
     frpc: false,
+    npc: false,
     easytier: false,
     vnt: false,
 		vnt2: false,
@@ -685,7 +695,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 		};
 	}, [getNetbirdStatus, netbirdPolling, send]);
 
-	const managedTools: ManagedVpnTool[] = ["frpc", "easytier", "vnt", "vnt2", "cloudflared", "netbird"];
+	const managedTools: ManagedVpnTool[] = ["frpc", "npc", "easytier", "vnt", "vnt2", "cloudflared", "netbird"];
 
   const getVpnToolSystemInfo = useCallback(() => {
     send("getVpnToolSystemInfo", {}, resp => {
@@ -822,6 +832,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
   useEffect(() => {
     const tabToolMap: Partial<Record<string, ManagedVpnTool>> = {
       frp: "frpc",
+      nps: "npc",
       easytier: "easytier",
       vnt: "vnt",
       vnt2: "vnt2",
@@ -1156,6 +1167,77 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
     getFrpcStatus();
     getFrpcToml();
   }, [getFrpcStatus, getFrpcToml]);
+
+  const handleStartNpc = useCallback(() => {
+    send("startNpc", { npcArgs }, resp => {
+      if ("error" in resp) {
+        notifications.error(
+          `Failed to start npc: ${resp.error.data || "Unknown error"}`,
+        );
+        setNpcRunningStatus({ running: false });
+        return;
+      }
+      notifications.success("npc started");
+      setNpcRunningStatus({ running: true });
+    });
+  }, [send, npcArgs]);
+
+  const handleStopNpc = useCallback(() => {
+    send("stopNpc", {}, resp => {
+      if ("error" in resp) {
+        notifications.error(
+          `Failed to stop npc: ${resp.error.data || "Unknown error"}`,
+        );
+        return;
+      }
+      notifications.success("npc stopped");
+      setNpcRunningStatus({ running: false });
+    });
+  }, [send]);
+
+  const handleGetNpcLog = useCallback(() => {
+    send("getNpcLog", {}, resp => {
+      if ("error" in resp) {
+        notifications.error(
+          `Failed to get npc log: ${resp.error.data || "Unknown error"}`,
+        );
+        setNpcLog("");
+        return;
+      }
+      setNpcLog(resp.result as string);
+      setShowNpcLogModal(true);
+    });
+  }, [send]);
+
+  const getNpcArgs = useCallback(() => {
+    send("getNpcArgs", {}, resp => {
+      if ("error" in resp) {
+        notifications.error(
+          `Failed to get npc arguments: ${resp.error.data || "Unknown error"}`,
+        );
+        setNpcArgs("");
+        return;
+      }
+      setNpcArgs(resp.result as string);
+    });
+  }, [send]);
+
+  const getNpcStatus = useCallback(() => {
+    send("getNpcStatus", {}, resp => {
+      if ("error" in resp) {
+        notifications.error(
+          `Failed to get npc status: ${resp.error.data || "Unknown error"}`,
+        );
+        return;
+      }
+      setNpcRunningStatus(resp.result as NpcResponse);
+    });
+  }, [send]);
+
+  useEffect(() => {
+    getNpcStatus();
+    getNpcArgs();
+  }, [getNpcStatus, getNpcArgs]);
 
   const handleStartEasyTier = useCallback(() => {
     if (tempEasyTierConfigMode === "file") {
@@ -2031,6 +2113,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
               { id: "vnt2", label: "Vnt2" },
               { id: "cloudflared", label: "CloudFlare" },
 				      { id: "frp", label: "Frp" },
+              { id: "nps", label: "NPS" },
 				      { id: "netbird", label: "Netbird" },
             ].map((tab) => (
               <button
@@ -3035,6 +3118,51 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                 </AutoHeight>
 			)}
 
+          {activeTab === "nps" && (
+            <AutoHeight>
+              <GridCard>
+                <div className="p-4">
+                  <div className="space-y-4">
+                    {renderVpnToolManager("npc", "npc")}
+                    <TextAreaWithLabel
+                      label={$at("npc launch arguments")}
+                      placeholder={$at("e.g. -launch=\"npc://client_id@server:8024/ws?type=auto&subprotocol=binary\"")}
+                      value={npcArgs || ""}
+                      rows={3}
+                      readOnly={npcRunningStatus.running}
+                      onChange={e => setNpcArgs(e.target.value)}
+                    />
+                    <div className="flex items-center gap-x-2">
+                      {npcRunningStatus.running ? (
+                        <div className="flex items-center gap-x-2">
+                          <Button
+                            size="SM"
+                            theme="danger"
+                            text={$at("Stop")}
+                            onClick={handleStopNpc}
+                          />
+                          <Button
+                            size="SM"
+                            theme="light"
+                            text={$at("Log")}
+                            onClick={handleGetNpcLog}
+                          />
+                        </div>
+                      ) : (
+                        <Button
+                          size="SM"
+                          theme="primary"
+                          text={$at("Start")}
+                          onClick={handleStartNpc}
+                        />
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </GridCard>
+            </AutoHeight>
+          )}
+
 			{activeTab === "netbird" && (
 				<AutoHeight>
 					<GridCard>
@@ -3385,6 +3513,15 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
         }}
         title="Frpc Log"
         description={frpcLog}
+      />
+
+      <LogDialog
+        open={showNpcLogModal}
+        onClose={() => {
+          setShowNpcLogModal(false);
+        }}
+        title="Npc Log"
+        description={npcLog}
       />
 
       <LogDialog

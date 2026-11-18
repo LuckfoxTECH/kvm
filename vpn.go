@@ -460,6 +460,190 @@ func rpcGetFrpcStatus() (FrpcStatus, error) {
 	return FrpcStatus{Running: frpcRunning()}, nil
 }
 
+type NpcStatus struct {
+	Running bool `json:"running"`
+}
+
+var (
+	npcLogPath     = "/tmp/npc.log"
+	npcLegacyPath  = "/usr/bin/npc/npc"
+	npcLogTailSize = 50
+)
+
+func npcRunning() bool {
+	cmd := exec.Command("pgrep", "-x", "npc")
+	return cmd.Run() == nil
+}
+
+// resolveNpcBinary prefers the managed (downloaded) binary, then the vendor path
+// shipped on the device image, and finally falls back to PATH lookup. The vendor
+// path is registered on the npc tool spec, so both the version manager and the
+// launcher agree on where the binary is.
+func resolveNpcBinary() string {
+	return resolveVpnToolBinary("npc", "npc")
+}
+
+func rpcGetNpcLog() (string, error) {
+	f, err := os.Open(npcLogPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", fmt.Errorf("npc log file not exist")
+		}
+		return "", err
+	}
+	defer f.Close()
+
+	lines := make([]string, 0, npcLogTailSize+10)
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		lines = append(lines, sc.Text())
+		if len(lines) > npcLogTailSize {
+			lines = lines[1:]
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return "", err
+	}
+
+	var buf []byte
+	for _, l := range lines {
+		buf = append(buf, l...)
+		buf = append(buf, '\n')
+	}
+	return string(buf), nil
+}
+
+func rpcGetNpcArgs() (string, error) {
+	return config.NpcArgs, nil
+}
+
+// splitNpcArgs splits a command line tail into argv, honouring single/double
+// quotes so pasted nps launch strings such as -launch="npc://...&k=v" stay whole.
+func splitNpcArgs(raw string) ([]string, error) {
+	var (
+		args    []string
+		current strings.Builder
+		quote   rune
+		escaped bool
+		hasArg  bool
+	)
+
+	for _, r := range raw {
+		switch {
+		case escaped:
+			// A backslash makes the next character literal, so a pasted
+			// `-launch=\"npc://...\"` keeps its quotes instead of opening a
+			// quoted section.
+			current.WriteRune(r)
+			escaped = false
+			hasArg = true
+		case r == '\\':
+			escaped = true
+		case quote != 0:
+			if r == quote {
+				quote = 0
+				continue
+			}
+			current.WriteRune(r)
+			hasArg = true
+		case r == '\'' || r == '"':
+			quote = r
+			hasArg = true
+		case r == ' ' || r == '\t' || r == '\n' || r == '\r':
+			if hasArg {
+				args = append(args, current.String())
+				current.Reset()
+				hasArg = false
+			}
+		default:
+			current.WriteRune(r)
+			hasArg = true
+		}
+	}
+	if quote != 0 {
+		return nil, fmt.Errorf("npc arguments contain an unterminated quote")
+	}
+	if hasArg {
+		args = append(args, current.String())
+	}
+
+	// Tolerate a pasted full command line: drop a leading npc executable path.
+	if len(args) > 0 && filepath.Base(args[0]) == "npc" {
+		args = args[1:]
+	}
+	if len(args) == 0 {
+		return nil, fmt.Errorf("npc arguments is empty")
+	}
+	return args, nil
+}
+
+// npcStartupProbe is how long a freshly started process has to stay alive before
+// the autostart flag is persisted. A wrong command line makes npc exit at once,
+// and remembering that as "enabled" would retry the same bad config on every boot.
+const npcStartupProbe = 2 * time.Second
+
+func rpcStartNpc(args string) error {
+	if npcRunning() {
+		_ = exec.Command("pkill", "-x", "npc").Run()
+	}
+
+	npcArgs, err := splitNpcArgs(args)
+	if err != nil {
+		return err
+	}
+
+	logFile, err := os.OpenFile(npcLogPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	if err != nil {
+		return err
+	}
+	defer logFile.Close()
+
+	npcBinary := resolveNpcBinary()
+	cmd := exec.Command(npcBinary, npcArgs...)
+	// npc resolves its `conf` directory against the working directory, and the
+	// image keeps the binary inside its own directory, so run it from there.
+	if dir := filepath.Dir(npcBinary); dir != "." && dir != "" {
+		cmd.Dir = dir
+	}
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start npc failed: %w", err)
+	}
+
+	time.Sleep(npcStartupProbe)
+	if !npcRunning() {
+		logTail, _ := rpcGetNpcLog()
+		return fmt.Errorf("npc exited right after start: %s", strings.TrimSpace(logTail))
+	}
+
+	config.NpcAutoStart = true
+	config.NpcArgs = args
+	if err := SaveConfig(); err != nil {
+		return fmt.Errorf("failed to save config: %w", err)
+	}
+	return nil
+}
+
+func rpcStopNpc() error {
+	if npcRunning() {
+		if err := exec.Command("pkill", "-x", "npc").Run(); err != nil {
+			return fmt.Errorf("failed to stop npc: %w", err)
+		}
+	}
+
+	config.NpcAutoStart = false
+	if err := SaveConfig(); err != nil {
+		return fmt.Errorf("failed to save config: %w", err)
+	}
+	return nil
+}
+
+func rpcGetNpcStatus() (NpcStatus, error) {
+	return NpcStatus{Running: npcRunning()}, nil
+}
+
 type CloudflaredStatus struct {
 	Running bool `json:"running"`
 }
@@ -1221,6 +1405,12 @@ func initVPN() {
 		if config.FrpcAutoStart && config.FrpcToml != "" {
 			if err := rpcStartFrpc(config.FrpcToml); err != nil {
 				vpnLogger.Error().Err(err).Msg("Failed to auto start frpc")
+			}
+		}
+
+		if config.NpcAutoStart && config.NpcArgs != "" {
+			if err := rpcStartNpc(config.NpcArgs); err != nil {
+				vpnLogger.Error().Err(err).Msg("Failed to auto start npc")
 			}
 		}
 

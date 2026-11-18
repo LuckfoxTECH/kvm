@@ -35,6 +35,14 @@ type vpnToolSpec struct {
 	// vnt2 releases share the repo with Android/desktop artifacts, so this keeps
 	// vnt-jni-*.so and VNT.Desktop_*.exe out of the install asset list.
 	AssetPrefix string
+	// AssetMustContain filters release assets down to the ones usable by this tool,
+	// e.g. nps ships client and server packages side by side.
+	AssetMustContain []string
+	// VendorPaths lists fixed locations the device image may ship the binary at.
+	// They are checked after the managed install and before PATH, because a tool
+	// that needs files beside its binary (npc reads ./conf) lives in its own
+	// directory instead of on PATH.
+	VendorPaths []string
 }
 
 var vpnToolSpecs = map[string]vpnToolSpec{
@@ -44,6 +52,18 @@ var vpnToolSpecs = map[string]vpnToolSpec{
 		Binaries:      []string{"frpc"},
 		VersionBinary: "frpc",
 		VersionFlags:  [][]string{{"-v"}, {"--version"}, {"version"}},
+	},
+	"npc": {
+		Name:          "npc",
+		Repo:          "ehang-io/nps",
+		Binaries:      []string{"npc"},
+		VersionBinary: "npc",
+		VersionFlags:  [][]string{{"-version"}, {"--version"}, {"-v"}},
+		// nps releases contain both `*_client.tar.gz` (npc) and `*_server.tar.gz` (nps).
+		AssetMustContain: []string{"_client"},
+		// npc loads ./conf relative to its own directory, so the image ships it as
+		// /usr/bin/npc/npc rather than on PATH.
+		VendorPaths: []string{npcLegacyPath},
 	},
 	"easytier": {
 		Name:          "easytier",
@@ -187,6 +207,33 @@ func archKeywords(archLabel string) []string {
 	}
 }
 
+func assetNameMatchesSpec(assetNameLower string, spec vpnToolSpec) bool {
+	for _, must := range spec.AssetMustContain {
+		if !strings.Contains(assetNameLower, strings.ToLower(must)) {
+			return false
+		}
+	}
+	return true
+}
+
+// assetArchPlausible rejects packages that look like a different arm variant,
+// because plain "arm" substring matching would pick arm_v5/arm_v6/arm64 packages
+// for an arm_v7 device and vice versa. Asset names use both "arm_v7" (nps) and
+// "armv7" (easytier), so every foreign variant is matched in both spellings.
+func assetArchPlausible(assetNameLower, archLabel string) bool {
+	foreign := map[string][]string{
+		"armv7": {"arm64", "arm_v5", "armv5", "arm_v6", "armv6"},
+		"armv6": {"arm64", "arm_v5", "armv5", "arm_v7", "armv7"},
+		"arm64": {"arm_v5", "armv5", "arm_v6", "armv6", "arm_v7", "armv7"},
+	}
+	for _, variant := range foreign[archLabel] {
+		if strings.Contains(assetNameLower, variant) {
+			return false
+		}
+	}
+	return true
+}
+
 func rpcGetVpnToolSystemInfo() (VpnToolSystemInfo, error) {
 	unameArch := runtime.GOARCH
 	if out, err := exec.Command("uname", "-m").Output(); err == nil {
@@ -245,7 +292,24 @@ func resolveVpnToolBinary(tool, defaultBinary string) string {
 	if _, err := os.Stat(managed); err == nil {
 		return managed
 	}
+	if vendor := findVendorBinary(spec, defaultBinary); vendor != "" {
+		return vendor
+	}
 	return defaultBinary
+}
+
+// findVendorBinary returns the first vendor path that holds the binary, allowing
+// tools baked into the image to be reported and started like managed installs.
+func findVendorBinary(spec vpnToolSpec, binaryName string) string {
+	for _, path := range spec.VendorPaths {
+		if filepath.Base(path) != binaryName {
+			continue
+		}
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+			return path
+		}
+	}
+	return ""
 }
 
 // vpnToolVersionMatches accepts both tag spellings: "v1.2.16" and "1.2.16".
@@ -493,6 +557,14 @@ func rpcGetVpnToolStatus(tool string) (VpnToolStatus, error) {
 			status.DetectedVersion = detectCommandVersion(versionLookedUp, spec.VersionFlags)
 		}
 	}
+	if !status.Installed {
+		// The image may ship the binary outside PATH; npc needs ./conf beside it.
+		if vendor := findVendorBinary(spec, versionBinary); vendor != "" {
+			status.Installed = true
+			status.Source = "system"
+			status.DetectedVersion = detectCommandVersion(vendor, spec.VersionFlags)
+		}
+	}
 	return status, nil
 }
 
@@ -551,6 +623,9 @@ func rpcListVpnToolReleases(tool string) ([]VpnToolRelease, error) {
 		}
 		for _, asset := range rel.Assets {
 			nameLower := strings.ToLower(strings.TrimSpace(asset.Name))
+			if !assetNameMatchesSpec(nameLower, spec) {
+				continue
+			}
 			if spec.AssetPrefix != "" {
 				if !strings.HasPrefix(nameLower, strings.ToLower(spec.AssetPrefix)) {
 					continue
@@ -568,7 +643,7 @@ func rpcListVpnToolReleases(tool string) ([]VpnToolRelease, error) {
 					break
 				}
 			}
-			if !isLinux {
+			if !isLinux || !assetArchPlausible(nameLower, systemInfo.ArchLabel) {
 				archMatch = false
 			}
 			releaseItem.Assets = append(releaseItem.Assets, VpnToolReleaseAsset{

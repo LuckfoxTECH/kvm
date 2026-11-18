@@ -131,6 +131,8 @@ type Config struct {
 	ZeroTierAutoStart          bool                   `json:"zerotier_autostart"`
 	FrpcAutoStart              bool                   `json:"frpc_autostart"`
 	FrpcToml                   string                 `json:"frpc_toml"`
+	NpcAutoStart               bool                   `json:"npc_autostart"`
+	NpcArgs                    string                 `json:"npc_args"`
 	CloudflaredAutoStart       bool                   `json:"cloudflared_autostart"`
 	CloudflaredToken           string                 `json:"cloudflared_token"`
 	IO0Status                  bool                   `json:"io0_status"`
@@ -310,6 +312,7 @@ var defaultConfig = &Config{
 	TailScaleAutoStart:   false,
 	TailScaleXEdge:       false,
 	FrpcAutoStart:        false,
+	NpcAutoStart:         false,
 	CloudflaredAutoStart: false,
 	IO0Status:            false,
 	IO1Status:            false,

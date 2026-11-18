@@ -47,13 +47,16 @@ export function remoteIconColor(
   return GREY;
 }
 
-// Keep the compatibility export on the same colour rule as the icon.
+// remoteTextColor is the label counterpart of remoteIconColor. The bar's text
+// keeps its default colour while every tunnel is down and turns green as soon as
+// one is up, matching how the HDMI and USB labels behave. The icon stays grey
+// when idle, which is why the two decisions are kept apart.
 export function remoteTextColor(
   tailScaleState?: string,
   zeroTierState?: string,
   tunnelEntries?: Partial<Record<TunnelKey, TunnelEntry>>,
-): string {
-  return remoteIconColor(tailScaleState, zeroTierState, tunnelEntries);
+): string | undefined {
+  return remoteIconColor(tailScaleState, zeroTierState, tunnelEntries) === GREEN ? GREEN : undefined;
 }
 
 interface TunnelRow {
@@ -88,6 +91,7 @@ export default function RemoteStatusPanel({
     flagRow("vnt", $at("VNT")),
     flagRow("vnt2", $at("VNT2")),
     flagRow("frpc", $at("FRP")),
+    flagRow("npc", $at("NPS")),
     flagRow("cloudflared", $at("Cloudflare Tunnel")),
   ];
 
