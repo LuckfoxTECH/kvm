@@ -60,6 +60,7 @@ import enJSON from '../locales/en.json';
 import zhJSON from '../locales/zh.json';
 interface LocalLoaderResp {
   authMode: "password" | "noPassword" | null;
+  totpEnabled?: boolean;
 }
 
 interface CloudLoaderResp {
@@ -74,6 +75,7 @@ export type AuthMode = "password" | "noPassword" | null;
 export interface LocalDevice {
   authMode: AuthMode;
   deviceId: string;
+  totpEnabled?: boolean;
 }
 
 interface TailScaleResponse {
@@ -100,7 +102,7 @@ const deviceLoader = async () => {
   if (deviceRes.status === 401) return redirect("/login-local");
   if (deviceRes.ok) {
     const device = (await deviceRes.json()) as LocalDevice;
-    return { authMode: device.authMode };
+    return { authMode: device.authMode, totpEnabled: Boolean(device.totpEnabled) };
   }
 
   throw new Error("Error fetching device");

@@ -197,8 +197,9 @@ const loader = async () => {
 
 export default function SettingsAccessIndex() {
   const [openDialog, setOpenDialog] = useState(false);
+  const hasRecoveryCodes = useLocalAuthModalStore(state => state.recoveryCodes.length > 0);
   
-  if (openDialog) {
+  if (openDialog || hasRecoveryCodes) {
     return <Dialog onClose={() => setOpenDialog(false)} />;
   }
 
@@ -2080,6 +2081,28 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                   >
                     {$at("Change Password")}
                   </AntdButton>
+              </SettingsItem>
+            )}
+
+            {loaderData.authMode === "password" && (
+              <SettingsItem
+                title={$at("Two-Factor Authentication")}
+                description={
+                  loaderData.totpEnabled
+                    ? $at("Enabled. Local logins require a code from your authenticator app.")
+                    : $at("Require a one-time code from an authenticator app at every local login.")
+                }
+              >
+                <AntdButton
+                  type="primary"
+                  onClick={() => {
+                    setModalView(loaderData.totpEnabled ? "totpDisable" : "totpEnable");
+                    setOpenDialog(true);
+                  }}
+                  className={isMobile ? "w-full" : ""}
+                >
+                  {loaderData.totpEnabled ? $at("Disable 2FA") : $at("Enable 2FA")}
+                </AntdButton>
               </SettingsItem>
             )}
 

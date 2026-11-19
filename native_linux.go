@@ -13,14 +13,17 @@ import (
 
 type nativeOutput struct {
 	mu     *sync.Mutex
-	logger *zerolog.Event
+	logger *zerolog.Logger
+	pipe   string
 }
 
 func (w *nativeOutput) Write(p []byte) (n int, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	w.logger.Msg(string(p))
+	// zerolog.Event may only be used until Msg, so the event is built here
+	// rather than stored: every child write gets its own.
+	w.logger.Info().Str("pipe", w.pipe).Msg(string(p))
 	return len(p), nil
 }
 
@@ -31,11 +34,13 @@ func startVideoBinary(binaryPath string) (*exec.Cmd, error) {
 	vidoeOutputLock := sync.Mutex{}
 	videoStdout := &nativeOutput{
 		mu:     &vidoeOutputLock,
-		logger: videoLogger.Info().Str("pipe", "stdout"),
+		logger: videoLogger,
+		pipe:   "stdout",
 	}
 	videoStderr := &nativeOutput{
 		mu:     &vidoeOutputLock,
-		logger: videoLogger.Info().Str("pipe", "stderr"),
+		logger: videoLogger,
+		pipe:   "stderr",
 	}
 
 	// Redirect stdout and stderr to the current process
@@ -63,11 +68,13 @@ func startAudioBinary(binaryPath string) (*exec.Cmd, error) {
 	audioOutputLock := sync.Mutex{}
 	audioStdout := &nativeOutput{
 		mu:     &audioOutputLock,
-		logger: audioLogger.Info().Str("pipe", "stdout"),
+		logger: audioLogger,
+		pipe:   "stdout",
 	}
 	audioStderr := &nativeOutput{
 		mu:     &audioOutputLock,
-		logger: audioLogger.Info().Str("pipe", "stderr"),
+		logger: audioLogger,
+		pipe:   "stderr",
 	}
 
 	// Redirect stdout and stderr to the current process
@@ -95,11 +102,13 @@ func startVpnBinary(binaryPath string) (*exec.Cmd, error) {
 	vpnOutputLock := sync.Mutex{}
 	vpnStdout := &nativeOutput{
 		mu:     &vpnOutputLock,
-		logger: audioLogger.Info().Str("pipe", "stdout"),
+		logger: vpnLogger,
+		pipe:   "stdout",
 	}
 	vpnStderr := &nativeOutput{
 		mu:     &vpnOutputLock,
-		logger: audioLogger.Info().Str("pipe", "stderr"),
+		logger: vpnLogger,
+		pipe:   "stderr",
 	}
 
 	// Redirect stdout and stderr to the current process
@@ -127,11 +136,13 @@ func startDisplayBinary(binaryPath string) (*exec.Cmd, error) {
 	displayOutputLock := sync.Mutex{}
 	displayStdout := &nativeOutput{
 		mu:     &displayOutputLock,
-		logger: displayLogger.Info().Str("pipe", "stdout"),
+		logger: displayLogger,
+		pipe:   "stdout",
 	}
 	displayStderr := &nativeOutput{
 		mu:     &displayOutputLock,
-		logger: displayLogger.Info().Str("pipe", "stderr"),
+		logger: displayLogger,
+		pipe:   "stderr",
 	}
 
 	//// Redirect stdout and stderr to the current process

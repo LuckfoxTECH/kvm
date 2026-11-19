@@ -165,6 +165,16 @@ type Config struct {
 	// MobileVirtualMouse holds the mobile virtual mouse overlay layout so the
 	// widget positions survive reloads and are shared by every browser.
 	MobileVirtualMouse *MobileVirtualMouseConfig `json:"mobile_virtual_mouse,omitempty"`
+
+	// TotpEnabled turns the second factor on for local logins. TotpSecret is the
+	// base32 key the authenticator app holds, TotpLastStep is the highest time
+	// step already accepted (replay guard), and TotpRecoveryCodes holds the
+	// sha256 hashes of the single-use recovery codes. Only hashes are stored: a
+	// leaked config file must not hand out usable codes.
+	TotpEnabled       bool     `json:"totp_enabled"`
+	TotpSecret        string   `json:"totp_secret"`
+	TotpLastStep      int64    `json:"totp_last_step"`
+	TotpRecoveryCodes []string `json:"totp_recovery_codes"`
 }
 
 // MobileVirtualMouseConfig is the persisted virtual mouse overlay layout.
@@ -463,19 +473,42 @@ func runMigrations(raw json.RawMessage) (json.RawMessage, bool, error) {
 }
 
 func writeRawConfig(path string, raw json.RawMessage) error {
-	file, err := os.Create(path)
-	if err != nil {
-		return fmt.Errorf("failed to create config file: %w", err)
-	}
-	defer file.Close()
-
 	var indented bytes.Buffer
 	if err := json.Indent(&indented, raw, "", "  "); err != nil {
 		return fmt.Errorf("failed to indent config JSON: %w", err)
 	}
+	indented.WriteByte('\n')
+
+	// Keep the last good config intact until the new credentials are fully written.
+	file, err := os.CreateTemp(filepath.Dir(path), ".kvm_config-*")
+	if err != nil {
+		return fmt.Errorf("failed to create config file: %w", err)
+	}
+	defer file.Close()
+	defer os.Remove(file.Name())
 
 	if _, err := indented.WriteTo(file); err != nil {
 		return fmt.Errorf("failed to write config file: %w", err)
+	}
+	if err := file.Sync(); err != nil {
+		return fmt.Errorf("failed to sync config file: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("failed to close config file: %w", err)
+	}
+	if err := os.Rename(file.Name(), path); err != nil {
+		return fmt.Errorf("failed to replace config file: %w", err)
+	}
+
+	// Rename is the commit point; a later sync error must not roll memory back
+	// to credentials that no longer match the file.
+	dir, err := os.Open(filepath.Dir(path))
+	if err == nil {
+		err = dir.Sync()
+		dir.Close()
+	}
+	if err != nil {
+		logger.Warn().Err(err).Msg("failed to sync config directory")
 	}
 
 	return nil
@@ -640,18 +673,20 @@ func SaveConfig() error {
 	configLock.Lock()
 	defer configLock.Unlock()
 
+	return saveConfigLocked()
+}
+
+// saveConfigLocked lets authentication verify, persist and consume credentials
+// under the same configLock. The caller must hold configLock.
+func saveConfigLocked() error {
 	logger.Trace().Str("path", configPath).Msg("Saving config")
 
-	file, err := os.Create(configPath)
+	raw, err := json.Marshal(config)
 	if err != nil {
-		return fmt.Errorf("failed to create config file: %w", err)
-	}
-	defer file.Close()
-
-	encoder := json.NewEncoder(file)
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(config); err != nil {
 		return fmt.Errorf("failed to encode config: %w", err)
+	}
+	if err := writeRawConfig(configPath, raw); err != nil {
+		return err
 	}
 
 	SyncConfigSD(false)

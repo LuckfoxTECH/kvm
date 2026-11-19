@@ -1094,13 +1094,27 @@ export interface LocalAuthModalState {
     | "updatePassword"
     | "creationSuccess"
     | "deleteSuccess"
-    | "updateSuccess";
+    | "updateSuccess"
+    | "totpEnable"
+    | "totpActivate"
+    | "totpRecoveryCodes"
+    | "totpDisable"
+    | "totpDisableSuccess";
   setModalView: (view: LocalAuthModalState["modalView"]) => void;
+  requestPending: boolean;
+  setRequestPending: (pending: boolean) => void;
+  recoveryCodes: string[];
+  setRecoveryCodes: (codes: string[]) => void;
 }
 
 export const useLocalAuthModalStore = create<LocalAuthModalState>(set => ({
   modalView: "createPassword",
   setModalView: view => set({ modalView: view }),
+  requestPending: false,
+  setRequestPending: requestPending => set({ requestPending }),
+  // Memory only: keep the one-time response across settings panel unmounts.
+  recoveryCodes: [],
+  setRecoveryCodes: recoveryCodes => set({ recoveryCodes }),
 }));
 
 export interface DeviceState {

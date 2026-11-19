@@ -78,6 +78,7 @@ export type AuthMode = "password" | "noPassword" | null;
 export interface LocalDevice {
   authMode: AuthMode;
   deviceId: string;
+  totpEnabled?: boolean;
 }
 
 interface TailScaleResponse {
