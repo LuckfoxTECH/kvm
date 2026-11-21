@@ -120,6 +120,14 @@ export interface NetbirdStatusResponse {
   statusOutput?: string;
 }
 
+// netbirdio's hosted management service. The daemon expects the gRPC port to be
+// spelled out, so Cloud mode always sends this exact value.
+const NETBIRD_CLOUD_MANAGEMENT_URL = "https://api.netbird.io:443";
+
+// Cloud pins the URL above; selfhosted reveals the input field so the user can
+// point the client at their own management server.
+type NetbirdServerMode = "cloud" | "selfhosted";
+
 export interface VpnAutoStartStatusResponse {
   tool: string;
   status: string;
@@ -340,6 +348,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 	// Netbird
 	const [netbirdStatus, setNetbirdStatus] = useState<NetbirdStatusResponse>({ running: false, connected: false, state: "down", ip: "", fqdn: "", ssoLoginUrl: "", version: "", managementUrl: "" });
 	const [netbirdManagementUrl, setNetbirdManagementUrl] = useState("");
+	const [netbirdServerMode, setNetbirdServerMode] = useState<NetbirdServerMode>("cloud");
 	const [showNetbirdStatusModal, setShowNetbirdStatusModal] = useState(false);
 	const [netbirdStatusText, setNetbirdStatusText] = useState<string>("");
 	const [netbirdPolling, setNetbirdPolling] = useState(false);
@@ -355,6 +364,11 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 
   const [vpnToolSystemInfo, setVpnToolSystemInfo] = useState<VpnToolSystemInfo | null>(null);
   const [vpnToolStatusMap, setVpnToolStatusMap] = useState<Record<string, VpnToolStatus>>({});
+  // Tools whose status query is in flight. Devices answer it by probing the tool
+  // binary, so the first response can take a while and must not read as "absent".
+  const [vpnToolStatusLoadingMap, setVpnToolStatusLoadingMap] = useState<
+    Record<string, boolean>
+  >({});
   const [vpnToolReleasesMap, setVpnToolReleasesMap] = useState<Record<string, VpnToolRelease[]>>({});
   const [vpnToolSelectedVersionMap, setVpnToolSelectedVersionMap] = useState<Record<string, string>>({});
   const [vpnToolSelectedAssetMap, setVpnToolSelectedAssetMap] = useState<Record<string, string>>({});
@@ -528,9 +542,18 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 				setNetbirdStatusLoading(false);
 			}
 			setNetbirdActionLoading(false);
-			// Load saved management URL from config
-			if (result.managementUrl && !netbirdManagementUrlRef.current) {
-				setNetbirdManagementUrl(result.managementUrl);
+			// The saved URL decides which mode the panel opens in: Cloud is the default,
+			// anything else is a self-hosted server the user typed in earlier.
+			if (result.managementUrl) {
+				const savedUrl = result.managementUrl.trim();
+				if (savedUrl === NETBIRD_CLOUD_MANAGEMENT_URL) {
+					setNetbirdServerMode("cloud");
+				} else {
+					setNetbirdServerMode("selfhosted");
+					if (!netbirdManagementUrlRef.current) {
+						setNetbirdManagementUrl(savedUrl);
+					}
+				}
 			}
 		});
 	}, [send, netbirdPolling, netbirdStarting]);
@@ -574,7 +597,10 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 	}, [getNetbirdStatus, send]);
 
 	const handleNetbirdUp = useCallback(() => {
-		if (!netbirdManagementUrl) {
+		// Cloud mode ignores the input field, self-hosted mode needs it filled in.
+		const managementUrl =
+			netbirdServerMode === "cloud" ? NETBIRD_CLOUD_MANAGEMENT_URL : netbirdManagementUrl.trim();
+		if (!managementUrl) {
 			notifications.error("Please enter management URL");
 			return;
 		}
@@ -583,7 +609,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 		setNetbirdAutoStartPending(false);
 		setNetbirdStatus(prev => ({ ...prev, running: true, connected: false, state: "disconnected", ip: "", fqdn: "", ssoLoginUrl: "" }));
 		setNetbirdPolling(true);
-		send("netbirdUp", { managementUrl: netbirdManagementUrl }, resp => {
+		send("netbirdUp", { managementUrl }, resp => {
 			if ("error" in resp) {
 				notifications.error(`Failed to connect Netbird: ${resp.error.data || "Unknown error"}`);
 				setNetbirdPolling(false);
@@ -591,7 +617,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 			}
 			// netbirdUp is now non-blocking, start polling for SSO URL
 		});
-	}, [send, netbirdManagementUrl]);
+	}, [send, netbirdManagementUrl, netbirdServerMode]);
 
 	const handleNetbirdDown = useCallback(() => {
 		netbirdAutoStartSuppressedRef.current = true;
@@ -623,11 +649,8 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 	}, [send]);
 
 	useEffect(() => {
-		getNetbirdStatus();
-	}, [getNetbirdStatus]);
-
-	useEffect(() => {
 		if (activeTab !== "netbird") return;
+		getNetbirdStatus();
 		const timer = setInterval(() => {
 			getNetbirdStatus(true);
 		}, 5000);
@@ -705,6 +728,54 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 		};
 	}, [getNetbirdStatus, netbirdPolling, send]);
 
+	// Cloud / self-hosted switch for the management server. Cloud pins the official
+	// endpoint; self-hosted reveals the URL input that used to be always visible.
+	const renderNetbirdManagementServer = (editable: boolean) => {
+		const modes: { key: NetbirdServerMode; label: string }[] = [
+			{ key: "cloud", label: $at("Cloud") },
+			{ key: "selfhosted", label: $at("Self-hosted") },
+		];
+		return (
+			<div className="space-y-2">
+				<SettingsItem
+					title={$at("Management Server")}
+					description={$at("Connect to NetBird Cloud or your own self-hosted management server.")}
+				>
+					<div className="inline-flex shrink-0 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
+						{modes.map(mode => {
+							const selected = netbirdServerMode === mode.key;
+							return (
+								<button
+									key={mode.key}
+									type="button"
+									disabled={!editable}
+									onClick={() => setNetbirdServerMode(mode.key)}
+									className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+										selected
+											? "bg-[rgba(22,152,217,1)] text-white dark:bg-[rgba(45,106,229,1)]"
+											: "text-slate-600 dark:text-slate-400"
+									} ${editable ? "" : "cursor-not-allowed opacity-60"}`}
+								>
+									{mode.label}
+								</button>
+							);
+						})}
+					</div>
+				</SettingsItem>
+				{netbirdServerMode === "selfhosted" && (
+					<InputFieldWithLabel
+						size="SM"
+						label={$at("Management URL")}
+						value={netbirdManagementUrl}
+						onChange={e => setNetbirdManagementUrl(e.target.value)}
+						disabled={!editable}
+						placeholder={$at("Enter management URL")}
+					/>
+				)}
+			</div>
+		);
+	};
+
 	const managedTools: ManagedVpnTool[] = ["frpc", "npc", "easytier", "vnt", "vnt2", "cloudflared", "netbird"];
 
   const getVpnToolSystemInfo = useCallback(() => {
@@ -718,7 +789,9 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
   }, [send]);
 
   const getVpnToolStatus = useCallback((tool: ManagedVpnTool) => {
+    setVpnToolStatusLoadingMap(prev => ({ ...prev, [tool]: true }));
     send("getVpnToolStatus", { tool }, resp => {
+      setVpnToolStatusLoadingMap(prev => ({ ...prev, [tool]: false }));
       if ("error" in resp) {
         notifications.error(`Failed to get ${tool} status: ${resp.error.data || "Unknown error"}`);
         return;
@@ -818,26 +891,27 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
     });
   }, [send, refreshVpnToolManager]);
 
+  // Opening this panel used to probe every managed tool: one `--version` fork per
+  // tool, which spiked CPU to 100% and starved the audio pipeline. Only the
+  // active tab is probed now; the rest of the snapshot is cheap (memory + stat).
   useEffect(() => {
-    getCloudflaredStatus();
-  }, [getCloudflaredStatus]);
-
-  useEffect(() => {
-    getVpnToolSystemInfo();
     managedTools.forEach(tool => {
-      refreshVpnToolManager(tool, false);
       getVpnToolInstallTask(tool);
     });
-  }, [getVpnToolSystemInfo, refreshVpnToolManager, getVpnToolInstallTask]);
+  }, [getVpnToolInstallTask]);
 
+  // Poll install tasks only while one is actually running. Polling every tool
+  // each second re-rendered this whole panel and pinned the CPU.
+  const runningVpnToolInstalls = managedTools.filter(tool => vpnToolInstallTaskMap[tool]?.running);
+  const runningVpnToolInstallKey = runningVpnToolInstalls.join(",");
   useEffect(() => {
+    if (!runningVpnToolInstallKey) return;
+    const tools = runningVpnToolInstallKey.split(",") as ManagedVpnTool[];
     const timer = setInterval(() => {
-      managedTools.forEach(tool => {
-        getVpnToolInstallTask(tool);
-      });
+      tools.forEach(tool => getVpnToolInstallTask(tool));
     }, 1000);
     return () => clearInterval(timer);
-  }, [getVpnToolInstallTask]);
+  }, [runningVpnToolInstallKey, getVpnToolInstallTask]);
 
   useEffect(() => {
     const tabToolMap: Partial<Record<string, ManagedVpnTool>> = {
@@ -847,15 +921,17 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
       vnt: "vnt",
       vnt2: "vnt2",
       cloudflared: "cloudflared",
+      netbird: "netbird",
     };
     const tool = tabToolMap[activeTab];
     if (tool) {
+      getVpnToolSystemInfo();
       refreshVpnToolManager(tool, false);
     }
     if (activeTab === "cloudflared") {
       getCloudflaredStatus();
     }
-  }, [activeTab, refreshVpnToolManager, getCloudflaredStatus]);
+  }, [activeTab, refreshVpnToolManager, getCloudflaredStatus, getVpnToolSystemInfo]);
 
   // Handle TLS mode change
   const handleTlsModeChange = (value: string) => {
@@ -1820,6 +1896,11 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
     const installPanelOpen = vpnToolInstallPanelOpenMap[tool] || false;
     const isInstalled = status?.installed === true;
     const uninstallVersion = status?.current_version || status?.managed_versions?.[0] || "";
+    const statusLoading = vpnToolStatusLoadingMap[tool] === true;
+    // Nothing has been reported yet: the version is still being read off the device,
+    // which is not the same as "not installed".
+    const statusPending = status === undefined;
+    const actionDisabled = busy || installRunning || statusPending;
 
     return (
       <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
@@ -1847,12 +1928,37 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
           </div>
 
           <div className="text-xs text-slate-500 dark:text-slate-400">
-            {$at("Install Status")}: {status?.installed ? $at("Installed") : $at("Not Installed")}
-            {status?.source ? ` (${status.source})` : ""}
+            {$at("Install Status")}:{" "}
+            {statusPending ? (
+              <span className="inline-flex items-center gap-x-1 align-middle">
+                <LoadingSpinner className="h-3 w-3" />
+                <span>{$at("Reading installed version...")}</span>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-x-1 align-middle">
+                <span>
+                  {status?.installed ? $at("Installed") : $at("Not Installed")}
+                  {status?.source ? ` (${status.source})` : ""}
+                </span>
+                {/* A refresh of already known data keeps the old value visible. */}
+                {statusLoading && <LoadingSpinner className="h-3 w-3" />}
+              </span>
+            )}
           </div>
 
           <div className="text-xs text-slate-500 dark:text-slate-400">
-            {$at("Detected Version")}: {status?.detected_version || "-"}
+            {$at("Detected Version")}:{" "}
+            {statusPending ? (
+              <span className="inline-flex items-center gap-x-1 align-middle">
+                <LoadingSpinner className="h-3 w-3" />
+                <span>{$at("Reading installed version...")}</span>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-x-1 align-middle">
+                <span>{status?.detected_version || "-"}</span>
+                {statusLoading && <LoadingSpinner className="h-3 w-3" />}
+              </span>
+            )}
           </div>
 
           {installPanelOpen ? (
@@ -1895,14 +2001,14 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                       theme="primary"
                       text={$at("Update")}
                       onClick={() => handleInstallVpnTool(tool)}
-                      disabled={busy || installRunning || !selectedVersion || !selectedAsset}
+                      disabled={actionDisabled || !selectedVersion || !selectedAsset}
                     />
                     <Button
                       size="SM"
                       theme="danger"
                       text={$at("Uninstall")}
                       onClick={() => handleUninstallVpnToolVersion(tool, uninstallVersion)}
-                      disabled={busy || installRunning || !uninstallVersion}
+                      disabled={actionDisabled || !uninstallVersion}
                     />
                   </>
                 ) : (
@@ -1911,7 +2017,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                     theme="primary"
                     text={$at("Install")}
                     onClick={() => handleInstallVpnTool(tool)}
-                    disabled={busy || installRunning || !selectedVersion || !selectedAsset}
+                    disabled={actionDisabled || !selectedVersion || !selectedAsset}
                   />
                 )}
               </div>
@@ -3229,17 +3335,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 								<div className={netbirdBusy ? "pointer-events-none opacity-50" : ""}>
 									{/* Not running state */}
 									{netbirdAutoStartPending && !netbirdStatus.running && (
-										<div className="space-y-4">
-											{netbirdManagementUrl && (
-												<InputFieldWithLabel
-													size="SM"
-													label={$at("Management URL")}
-													value={netbirdManagementUrl}
-													disabled={true}
-													placeholder={$at("Enter management URL")}
-												/>
-											)}
-										</div>
+										<div className="space-y-4">{renderNetbirdManagementServer(false)}</div>
 									)}
 
 									{!netbirdAutoStartPending && !netbirdStatus.running && (
@@ -3257,14 +3353,8 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 									{/* Down state - needs login */}
 									{netbirdStatus.running && netbirdStatus.state === "down" && (
 										<div className="space-y-4">
-											<div className="flex items-end gap-x-2">
-												<InputFieldWithLabel
-													size="SM"
-													label={$at("Management URL")}
-													value={netbirdManagementUrl}
-													onChange={e => setNetbirdManagementUrl(e.target.value)}
-													placeholder={$at("Enter management URL")}
-												/>
+											{renderNetbirdManagementServer(true)}
+											<div className="flex items-center gap-x-2">
 												<Button
 													size="SM"
 													theme="primary"
@@ -3272,8 +3362,6 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 													onClick={handleNetbirdUp}
 													disabled={netbirdPolling}
 												/>
-											</div>
-											<div className="flex items-center gap-x-2">
 												<Button
 													size="SM"
 													theme="danger"
@@ -3286,13 +3374,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 
 									{netbirdStatus.running && netbirdStatus.state === "starting" && (
 										<div className="space-y-4">
-											<InputFieldWithLabel
-												size="SM"
-												label={$at("Management URL")}
-												value={netbirdManagementUrl}
-												disabled={true}
-												placeholder={$at("Enter management URL")}
-											/>
+											{renderNetbirdManagementServer(false)}
 											<div className="flex items-center gap-x-2">
 												<Button
 													size="SM"
@@ -3307,14 +3389,8 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 								{/* Disconnected state - after netbird down or service start */}
 								{netbirdStatus.running && netbirdStatus.state === "disconnected" && (
 									<div className="space-y-4">
-										<div className="flex items-end gap-x-2">
-											<InputFieldWithLabel
-												size="SM"
-												label={$at("Management URL")}
-												value={netbirdManagementUrl}
-												onChange={e => setNetbirdManagementUrl(e.target.value)}
-												placeholder={$at("Enter management URL")}
-											/>
+										{renderNetbirdManagementServer(true)}
+										<div className="flex items-center gap-x-2">
 											<Button
 												size="SM"
 												theme="primary"
@@ -3322,8 +3398,6 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 												onClick={handleNetbirdUp}
 												disabled={netbirdPolling}
 											/>
-										</div>
-										<div className="flex items-center gap-x-2">
 											<Button
 												size="SM"
 												theme="danger"
@@ -3337,13 +3411,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 								{/* Needs auth state - waiting for SSO */}
 								{netbirdStatus.running && netbirdStatus.state === "needs_auth" && (
 									<div className="space-y-4">
-										<InputFieldWithLabel
-											size="SM"
-											label={$at("Management URL")}
-											value={netbirdManagementUrl}
-											disabled={true}
-											placeholder={$at("Enter management URL")}
-										/>
+										{renderNetbirdManagementServer(false)}
 										{netbirdStatus.ssoLoginUrl && (
 											<div className="space-y-2 rounded-md border border-slate-200/60 p-3 dark:border-slate-700/60">
 												<div className="text-sm font-medium text-slate-700 dark:text-slate-200">
@@ -3387,6 +3455,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 								{/* Connected no port state */}
 								{netbirdStatus.running && netbirdStatus.state === "connected_no_port" && (
 									<div className="space-y-4">
+										{renderNetbirdManagementServer(false)}
 										<div className="flex items-center gap-x-2">
 											<InputFieldWithLabel
 												size="SM"
@@ -3394,15 +3463,6 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 												value={netbirdStatus.ip || ""}
 												disabled={true}
 												placeholder="NetBird IP"
-											/>
-										</div>
-										<div className="flex items-center gap-x-2">
-											<InputFieldWithLabel
-												size="SM"
-												label={$at("Management URL")}
-												value={netbirdManagementUrl}
-												disabled={true}
-												placeholder={$at("Enter management URL")}
 											/>
 										</div>
 										<div className="flex items-center gap-x-2">
@@ -3425,6 +3485,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 								{/* Fully connected state */}
 								{netbirdStatus.running && netbirdStatus.state === "connected" && (
 									<div className="space-y-4">
+										{renderNetbirdManagementServer(false)}
 										<div className="flex items-center gap-x-2">
 											<InputFieldWithLabel
 												size="SM"
@@ -3432,15 +3493,6 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 												value={netbirdStatus.ip || ""}
 												disabled={true}
 												placeholder="NetBird IP"
-											/>
-										</div>
-										<div className="flex items-center gap-x-2">
-											<InputFieldWithLabel
-												size="SM"
-												label={$at("Management URL")}
-												value={netbirdManagementUrl}
-												disabled={true}
-												placeholder={$at("Enter management URL")}
 											/>
 										</div>
 										<div className="flex items-center gap-x-2">

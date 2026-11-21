@@ -6,16 +6,25 @@ import { useJsonRpc } from "@/hooks/useJsonRpc";
 // The bottom bar is always visible, so status must refresh even with closed drawers.
 const POLL_MS = 5000;
 
-// Tunnels whose whole status is `{ running: bool }`.
-const FLAG_TUNNELS: Array<{ key: TunnelKey; method: string }> = [
-  { key: "wireguard", method: "getWireguardStatus" },
-  { key: "easytier", method: "getEasyTierStatus" },
-  { key: "vnt", method: "getVntStatus" },
-  { key: "vnt2", method: "getVnt2Status" },
-  { key: "frpc", method: "getFrpcStatus" },
-  { key: "npc", method: "getNpcStatus" },
-  { key: "cloudflared", method: "getCloudflaredStatus" },
+// The device answers getTunnelStates from a single /proc scan, so one round trip
+// covers every flag tunnel. The netbird detail comes from a separate external CLI
+// on the device (the expensive part), so its connection state and address are
+// refreshed less often, except when the page becomes visible again.
+const NETBIRD_DETAIL_EVERY = 4;
+
+// Tunnels whose whole status is `{ running: bool }`, keyed by the field the
+// getTunnelStates response carries for them.
+const FLAG_TUNNELS: TunnelKey[] = [
+  "wireguard",
+  "easytier",
+  "vnt",
+  "vnt2",
+  "frpc",
+  "npc",
+  "cloudflared",
 ];
+
+type TunnelStates = Partial<Record<TunnelKey, boolean>>;
 
 export function useRemoteTunnels(enabled = true) {
   const [send] = useJsonRpc();
@@ -26,52 +35,83 @@ export function useRemoteTunnels(enabled = true) {
   useEffect(() => {
     if (!enabled) return;
     let disposed = false;
-    const pending = new Map<TunnelKey, ReturnType<typeof setTimeout>>();
+    let round = 0;
+    let flagTimer: ReturnType<typeof setTimeout> | undefined;
+    let netbirdTimer: ReturnType<typeof setTimeout> | undefined;
     const usable = () => !disposed && (forceHttp || channel?.readyState === "open");
 
-    const query = (key: TunnelKey, method: string) => {
-      if (!usable() || pending.has(key)) return;
+    const queryFlagTunnels = () => {
+      if (!usable() || flagTimer !== undefined) return;
+      // One shared timeout for the whole round instead of one timer per tunnel.
       const timer = setTimeout(() => {
-        pending.delete(key);
-        if (usable()) setTunnelEntry(key, { up: false, state: "unknown" });
+        if (flagTimer !== timer) return;
+        flagTimer = undefined;
+        if (usable()) {
+          FLAG_TUNNELS.forEach(key => setTunnelEntry(key, { up: false, state: "unknown" }));
+        }
       }, 2000);
-      pending.set(key, timer);
-      send(method, {}, resp => {
-        if (!usable() || pending.get(key) !== timer) return;
+      flagTimer = timer;
+      send("getTunnelStates", {}, resp => {
+        if (!usable() || flagTimer !== timer) return;
         clearTimeout(timer);
-        pending.delete(key);
+        flagTimer = undefined;
         if ("error" in resp) {
-          setTunnelEntry(key, { up: false, state: "unknown" });
+          FLAG_TUNNELS.forEach(key => setTunnelEntry(key, { up: false, state: "unknown" }));
           return;
         }
-        if (key === "netbird") {
-          const status = resp.result as
-            | { running?: boolean; connected?: boolean; state?: string; ip?: string }
-            | null;
-          setTunnelEntry(key, {
-            up: Boolean(status?.connected),
-            state: status?.state || (status?.running ? "connecting" : "closed"),
-            detail: status?.ip || undefined,
-          });
-          return;
-        }
-        const running = Boolean((resp.result as { running?: boolean } | null)?.running);
-        setTunnelEntry(key, { up: running, state: running ? "connected" : "closed" });
+        const states = (resp.result || {}) as TunnelStates;
+        FLAG_TUNNELS.forEach(key => {
+          const running = Boolean(states[key]);
+          setTunnelEntry(key, { up: running, state: running ? "connected" : "closed" });
+        });
       });
     };
-    const poll = () => {
-      FLAG_TUNNELS.forEach(({ key, method }) => query(key, method));
-      query("netbird", "getNetbirdStatus");
+
+    const queryNetbirdDetail = () => {
+      if (!usable() || netbirdTimer !== undefined) return;
+      const timer = setTimeout(() => {
+        if (netbirdTimer !== timer) return;
+        netbirdTimer = undefined;
+        if (usable()) setTunnelEntry("netbird", { up: false, state: "unknown" });
+      }, 2000);
+      netbirdTimer = timer;
+      send("getNetbirdStatus", {}, resp => {
+        if (!usable() || netbirdTimer !== timer) return;
+        clearTimeout(timer);
+        netbirdTimer = undefined;
+        if ("error" in resp) {
+          setTunnelEntry("netbird", { up: false, state: "unknown" });
+          return;
+        }
+        const status = resp.result as
+          | { running?: boolean; connected?: boolean; state?: string; ip?: string }
+          | null;
+        setTunnelEntry("netbird", {
+          up: Boolean(status?.connected),
+          state: status?.state || (status?.running ? "connecting" : "closed"),
+          detail: status?.ip || undefined,
+        });
+      });
+    };
+
+    const poll = (refreshNetbird = false) => {
+      if (document.visibilityState !== "visible" || !usable()) return;
+      queryFlagTunnels();
+      if (refreshNetbird || round % NETBIRD_DETAIL_EVERY === 0) queryNetbirdDetail();
+      round += 1;
     };
     const clearPending = () => {
-      pending.forEach(timer => clearTimeout(timer));
-      pending.clear();
+      clearTimeout(flagTimer);
+      clearTimeout(netbirdTimer);
+      flagTimer = undefined;
+      netbirdTimer = undefined;
     };
     const visibilityChanged = () => {
-      if (document.visibilityState === "visible") poll();
+      if (document.visibilityState === "visible") poll(true);
     };
-    poll();
-    channel?.addEventListener("open", poll);
+    const channelOpened = () => poll(true);
+    poll(true);
+    channel?.addEventListener("open", channelOpened);
     channel?.addEventListener("close", clearPending);
     document.addEventListener("visibilitychange", visibilityChanged);
     const timer = window.setInterval(poll, POLL_MS);
@@ -79,7 +119,7 @@ export function useRemoteTunnels(enabled = true) {
       disposed = true;
       clearPending();
       window.clearInterval(timer);
-      channel?.removeEventListener("open", poll);
+      channel?.removeEventListener("open", channelOpened);
       channel?.removeEventListener("close", clearPending);
       document.removeEventListener("visibilitychange", visibilityChanged);
     };
