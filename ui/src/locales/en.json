@@ -879,5 +879,9 @@
   "c526aa3f85": "Two-Factor Authentication Disabled",
   "d653db4f9f": "Two-factor authentication is disabled. Your password is still required for local access.",
   "47a4684589": "Two-factor authentication is already enabled",
-  "aef2905b0b": "Provide exactly one verification code or recovery code"
+  "aef2905b0b": "Provide exactly one verification code or recovery code",
+  "9a33056b3d": "Management Server",
+  "6c25a9fe90": "Connect to NetBird Cloud or your own self-hosted management server.",
+  "c8e2277ecf": "Cloud",
+  "3a57278321": "Self-hosted"
 }

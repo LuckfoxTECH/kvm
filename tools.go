@@ -322,7 +322,36 @@ func vpnToolVersionMatches(tag, pinned string) bool {
 	return tag == pinned || tag == strings.TrimPrefix(pinned, "v")
 }
 
+// cmdVersionCache caches version probe results keyed by binary path, mtime, size
+// and flags. Probing forks a process per flag set, which is far too expensive to
+// repeat on every status query of a low-end SoC.
+var cmdVersionCache sync.Map // string -> string
+
 func detectCommandVersion(binaryPath string, flags [][]string) string {
+	cacheKey := ""
+	if info, err := os.Stat(binaryPath); err == nil {
+		var b strings.Builder
+		fmt.Fprintf(&b, "%s|%d|%d", binaryPath, info.ModTime().UnixNano(), info.Size())
+		for _, args := range flags {
+			fmt.Fprintf(&b, "|%s", strings.Join(args, " "))
+		}
+		cacheKey = b.String()
+		if cached, ok := cmdVersionCache.Load(cacheKey); ok {
+			if line, ok := cached.(string); ok {
+				return line
+			}
+		}
+	}
+
+	line := probeCommandVersion(binaryPath, flags)
+	if cacheKey != "" {
+		// Cache empty results too: a failing probe is the most expensive case.
+		cmdVersionCache.Store(cacheKey, line)
+	}
+	return line
+}
+
+func probeCommandVersion(binaryPath string, flags [][]string) string {
 	for _, args := range flags {
 		cmd := exec.Command(binaryPath, args...)
 		out, err := cmd.CombinedOutput()

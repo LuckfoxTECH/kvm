@@ -362,8 +362,7 @@ var (
 )
 
 func frpcRunning() bool {
-	cmd := exec.Command("pgrep", "-x", "frpc")
-	return cmd.Run() == nil
+	return commRunning("frpc")
 }
 
 func rpcGetFrpcLog() (string, error) {
@@ -471,8 +470,7 @@ var (
 )
 
 func npcRunning() bool {
-	cmd := exec.Command("pgrep", "-x", "npc")
-	return cmd.Run() == nil
+	return commRunning("npc")
 }
 
 // resolveNpcBinary prefers the managed (downloaded) binary, then the vendor path
@@ -651,8 +649,7 @@ type CloudflaredStatus struct {
 func cloudflaredRunning() bool {
 	// Only treat long-running tunnel process as running.
 	// This avoids false positives from short-lived version checks like `cloudflared -v`.
-	cmd := exec.Command("pgrep", "-f", `cloudflared.*tunnel.*run`)
-	return cmd.Run() == nil
+	return scanProc().hasCmdline("cloudflared", "cloudflared", "tunnel", "run")
 }
 
 var (
@@ -753,8 +750,7 @@ var (
 )
 
 func easytierRunning() bool {
-	cmd := exec.Command("pgrep", "-x", "easytier-core")
-	return cmd.Run() == nil
+	return commRunning("easytier-core")
 }
 
 func rpcGetEasyTierLog() (string, error) {
@@ -911,8 +907,7 @@ var (
 )
 
 func vntRunning() bool {
-	cmd := exec.Command("pgrep", "-x", "vnt-cli")
-	return cmd.Run() == nil
+	return commRunning("vnt-cli")
 }
 
 func rpcGetVntLog() (string, error) {
@@ -1084,8 +1079,7 @@ var (
 )
 
 func vnt2Running() bool {
-	cmd := exec.Command("pgrep", "-x", "vnt2_cli")
-	return cmd.Run() == nil
+	return commRunning("vnt2_cli")
 }
 
 func readLogTail(path string, want int) (string, error) {
@@ -1266,8 +1260,8 @@ var (
 )
 
 func wireguardRunning() bool {
-	cmd := exec.Command("ip", "link", "show", "wg0")
-	return cmd.Run() == nil
+	_, err := os.Stat(wireguardInterfacePath)
+	return err == nil
 }
 
 func rpcGetWireguardLog() (string, error) {
@@ -1507,8 +1501,7 @@ var (
 )
 
 func netbirdRunning() bool {
-	cmd := exec.Command("pgrep", "-x", "netbird")
-	return cmd.Run() == nil
+	return commRunning("netbird")
 }
 
 func extractNetbirdSSOLoginURL(line string) string {
@@ -1665,15 +1658,6 @@ func parseNetbirdStatus(output string) (string, bool, string, string, string) {
 	return "unknown", false, "", "", unknownReason
 }
 
-func rpcGetNetbirdVersion() (string, error) {
-	cmd := exec.Command("netbird", "version")
-	output, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("failed to get netbird version: %w", err)
-	}
-	return strings.TrimSpace(string(output)), nil
-}
-
 func rpcInstallNetbird() error {
 	cmd := exec.Command("netbird", "service", "install")
 	output, err := cmd.CombinedOutput()
@@ -1772,11 +1756,6 @@ func rpcGetNetbirdStatus() (NetbirdStatus, error) {
 			status.State = "needs_auth"
 			status.SSOLoginURL = ssoLoginURL
 		}
-	}
-
-	version, err := rpcGetNetbirdVersion()
-	if err == nil {
-		status.Version = version
 	}
 
 	return status, nil
@@ -1887,7 +1866,6 @@ func rpcGetNetbirdUpLog() (NetbirdStatus, error) {
 		status.Connected = netbirdStatus.Connected
 		status.IP = netbirdStatus.IP
 		status.FQDN = netbirdStatus.FQDN
-		status.Version = netbirdStatus.Version
 		if status.SSOLoginURL == "" {
 			status.SSOLoginURL = netbirdStatus.SSOLoginURL
 		}
@@ -1928,4 +1906,155 @@ func rpcGetNetbirdStatusText() (string, error) {
 		return string(output), fmt.Errorf("failed to get netbird status: %w", err)
 	}
 	return string(output), nil
+}
+
+// Tunnel process detection
+//
+// Reading /proc/<pid>/comm costs about a millisecond, while fork+exec (pgrep, ip)
+// costs tens of milliseconds on this SoC and preempts the VENC capture thread,
+// which shows up as visible frame pacing jitter in the video stream.
+
+// wireguardInterfacePath answers "is wg0 up" without shelling out to `ip link`.
+var wireguardInterfacePath = "/sys/class/net/wg0"
+
+// procEntry is one live process as seen in a single procfs pass.
+type procEntry struct {
+	pid  string
+	comm string
+}
+
+// procSnapshot is the result of one /proc enumeration.
+type procSnapshot struct {
+	entries []procEntry
+}
+
+// scanProc enumerates every live process exactly once.
+func scanProc() procSnapshot {
+	dirEntries, err := os.ReadDir("/proc")
+	if err != nil {
+		return procSnapshot{}
+	}
+	snapshot := procSnapshot{entries: make([]procEntry, 0, len(dirEntries))}
+	for _, dirEntry := range dirEntries {
+		pid := dirEntry.Name()
+		if _, err := strconv.Atoi(pid); err != nil {
+			continue // skip non-numeric entries such as "self", "net", "sys"
+		}
+		data, err := os.ReadFile(filepath.Join("/proc", pid, "comm"))
+		if err != nil {
+			continue // the process exited between ReadDir and ReadFile
+		}
+		snapshot.entries = append(snapshot.entries, procEntry{
+			pid:  pid,
+			comm: strings.TrimSpace(string(data)),
+		})
+	}
+	return snapshot
+}
+
+// hasComm reports whether a live process uses the given kernel task name, which
+// is what `pgrep -x` matches against.
+func (s procSnapshot) hasComm(comm string) bool {
+	for _, entry := range s.entries {
+		if entry.comm == comm {
+			return true
+		}
+	}
+	return false
+}
+
+// hasCmdline is the fork-free equivalent of `pgrep -f`: it reports whether the
+// command line of a process whose task name starts with commPrefix contains all
+// tokens in order. An empty commPrefix matches every process.
+func (s procSnapshot) hasCmdline(commPrefix string, tokens ...string) bool {
+	for _, entry := range s.entries {
+		if commPrefix != "" && !strings.HasPrefix(entry.comm, commPrefix) {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join("/proc", entry.pid, "cmdline"))
+		if err != nil || len(data) == 0 {
+			continue // kernel threads and processes without an argv
+		}
+		if containsInOrder(strings.ReplaceAll(string(data), "\x00", " "), tokens) {
+			return true
+		}
+	}
+	return false
+}
+
+// containsInOrder reports whether every token appears in haystack, in the given
+// order and without overlapping.
+func containsInOrder(haystack string, tokens []string) bool {
+	offset := 0
+	for _, token := range tokens {
+		index := strings.Index(haystack[offset:], token)
+		if index < 0 {
+			return false
+		}
+		offset += index + len(token)
+	}
+	return true
+}
+
+// commRunning reports whether a process with the given task name is alive.
+// Prefer this over `pgrep -x`: it never forks.
+func commRunning(comm string) bool {
+	return scanProc().hasComm(comm)
+}
+
+// tunnelStates holds the running flag of every remote tunnel that reports
+// nothing more than "up or down".
+type tunnelStates struct {
+	wireguard   bool
+	easytier    bool
+	vnt         bool
+	vnt2        bool
+	frpc        bool
+	npc         bool
+	cloudflared bool
+	netbird     bool
+}
+
+// detectTunnelStates derives every flag-only tunnel status from a single procfs
+// pass, so a full refresh costs roughly one millisecond instead of eight forks.
+func detectTunnelStates() tunnelStates {
+	snapshot := scanProc()
+	_, wireguardErr := os.Stat(wireguardInterfacePath)
+	return tunnelStates{
+		wireguard:   wireguardErr == nil,
+		easytier:    snapshot.hasComm("easytier-core"),
+		vnt:         snapshot.hasComm("vnt-cli"),
+		vnt2:        snapshot.hasComm("vnt2_cli"),
+		frpc:        snapshot.hasComm("frpc"),
+		npc:         snapshot.hasComm("npc"),
+		cloudflared: snapshot.hasCmdline("cloudflared", "cloudflared", "tunnel", "run"),
+		netbird:     snapshot.hasComm("netbird"),
+	}
+}
+
+// TunnelStates is the aggregate status of every flag-only remote tunnel.
+type TunnelStates struct {
+	Wireguard   bool `json:"wireguard"`
+	Easytier    bool `json:"easytier"`
+	Vnt         bool `json:"vnt"`
+	Vnt2        bool `json:"vnt2"`
+	Frpc        bool `json:"frpc"`
+	Npc         bool `json:"npc"`
+	Cloudflared bool `json:"cloudflared"`
+	Netbird     bool `json:"netbird"`
+}
+
+// rpcGetTunnelStates answers every tunnel status in one round trip.
+func rpcGetTunnelStates() (TunnelStates, error) {
+	states := detectTunnelStates()
+	return TunnelStates{
+		Wireguard:   states.wireguard,
+		Easytier:    states.easytier,
+		Vnt:         states.vnt,
+		Vnt2:        states.vnt2,
+		Frpc:        states.frpc,
+		Npc:         states.npc,
+		Cloudflared: states.cloudflared,
+		Netbird:     states.netbird,
+	}, nil
 }
