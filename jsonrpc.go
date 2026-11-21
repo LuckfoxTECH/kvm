@@ -2640,6 +2640,7 @@ var rpcHandlers = map[string]RPCHandler{
 	"stopFrpc":                 {Func: rpcStopFrpc},
 	"getFrpcStatus":            {Func: rpcGetFrpcStatus},
 	"getTunnelStates":          {Func: rpcGetTunnelStates},
+	"getSystemStats":           {Func: rpcGetSystemStats},
 	"getFrpcToml":              {Func: rpcGetFrpcToml},
 	"getFrpcLog":               {Func: rpcGetFrpcLog},
 	"startNpc":                 {Func: rpcStartNpc, Params: []string{"npcArgs"}},
