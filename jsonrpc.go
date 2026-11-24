@@ -100,7 +100,22 @@ func writeJSONRPCEvent(event string, params interface{}, session *Session) {
 	}
 }
 
-func DispatchRPCRequest(request JSONRPCRequest) (JSONRPCResponse, error) {
+func DispatchRPCRequest(request JSONRPCRequest, authSession string) (JSONRPCResponse, error) {
+	// RTC connections outlive their initial HTTP authentication.
+	configLock.Lock()
+	authorized := config.LocalAuthMode == "noPassword" || validLocalSession(authSession)
+	configLock.Unlock()
+	if !authorized {
+		return JSONRPCResponse{
+			JSONRPC: "2.0",
+			Error: map[string]interface{}{
+				"code":    -32004,
+				"message": "Unauthorized",
+			},
+			ID: request.ID,
+		}, nil
+	}
+
 	// A keyboard report from the Web UI is one writer among several: without the
 	// input lease it could land in the middle of a string typed by an MCP tool
 	// and scramble the text on the remote host. keypressReport is the same kind
@@ -132,12 +147,19 @@ func DispatchRPCRequest(request JSONRPCRequest) (JSONRPCResponse, error) {
 		}, nil
 	}
 
+	if handler.BindSession != nil {
+		handler.Func = handler.BindSession(authSession)
+	}
 	result, err := callRPCHandler(handler, request.Params)
 	if err != nil {
+		code := -32603
+		if errors.Is(err, errDeveloperModeLocked) {
+			code = -32003
+		}
 		return JSONRPCResponse{
 			JSONRPC: "2.0",
 			Error: map[string]interface{}{
-				"code":    -32603,
+				"code":    code,
 				"message": "Internal error",
 				"data":    err.Error(),
 			},
@@ -153,6 +175,10 @@ func DispatchRPCRequest(request JSONRPCRequest) (JSONRPCResponse, error) {
 }
 
 func onRPCMessage(message webrtc.DataChannelMessage, session *Session) {
+	if session.isClosed() {
+		return
+	}
+
 	var request JSONRPCRequest
 	err := json.Unmarshal(message.Data, &request)
 	if err != nil {
@@ -180,7 +206,7 @@ func onRPCMessage(message webrtc.DataChannelMessage, session *Session) {
 
 	scopedLogger.Trace().Msg("Received RPC request")
 
-	response, _ := DispatchRPCRequest(request)
+	response, _ := DispatchRPCRequest(request, session.authSession)
 
 	if isJSONRPCNotification(request) {
 		return
@@ -633,6 +659,13 @@ func getSelfSignatureStatus() *SelfSignatureStatus {
 }
 
 func rpcTryUpdate() error {
+	// Installing an update writes to the system partitions. Official release
+	// channels stay open because they ship packages signed by the project; a
+	// custom URL or an uploaded package is arbitrary code, so it needs the same
+	// human check as opening a shell.
+	if !devModeEnabled() && !updateSourceIsOfficial(updateSource) {
+		return errors.New("developer mode is required to install updates from this source")
+	}
 	go func() {
 		err := TryUpdate(context.Background(), GetDeviceID())
 		if err != nil {
@@ -889,6 +922,12 @@ const (
 
 type DevModeState struct {
 	Enabled bool `json:"enabled"`
+	// RequiresUnlock tells the WebUI whether enabling the mode costs a
+	// password check. Without a local password the switch stays free.
+	RequiresUnlock bool `json:"requiresUnlock"`
+	// TotpEnabled lets the dialog ask for the second factor up front instead
+	// of failing the first attempt.
+	TotpEnabled bool `json:"totpEnabled"`
 }
 
 type SSHKeyState struct {
@@ -905,23 +944,53 @@ func rpcGetDevModeState() (DevModeState, error) {
 		devModeEnabled = true
 	}
 
+	configLock.Lock()
+	requiresUnlock := config.LocalAuthMode == "password"
+	totpEnabled := config.TotpEnabled
+	configLock.Unlock()
+
 	return DevModeState{
-		Enabled: devModeEnabled,
+		Enabled:        devModeEnabled,
+		RequiresUnlock: requiresUnlock,
+		TotpEnabled:    totpEnabled,
 	}, nil
 }
 
-func rpcSetDevModeState(enabled bool) error {
-	if enabled {
-		if err := os.WriteFile(devModeFile, []byte{}, 0644); err != nil {
-			return fmt.Errorf("error enabling dev mode: %w", err)
-		}
-		return nil
-	}
-
-	if err := os.Remove(devModeFile); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("error disabling dev mode: %w", err)
+// requireDevMode rejects the developer-only RPCs when the marker file is gone.
+// The WebUI hides these entries in that case; this check is what makes the
+// hiding a rule instead of a suggestion.
+func requireDevMode() error {
+	if !devModeEnabled() {
+		return errDeveloperModeDisabled
 	}
 	return nil
+}
+
+var errDeveloperModeDisabled = errors.New("developer mode is not enabled")
+
+func rpcSetDevModeState(enabled bool, unlockToken, authSession string) error {
+	configLock.Lock()
+	defer configLock.Unlock()
+
+	// Enabling is the dangerous direction: without password protection there is
+	// no credential to ask for, so the switch stays as open as the rest of the
+	// local API. Disabling only takes capability away and needs no ticket.
+	if enabled && config.LocalAuthMode == "password" && !devUnlockTicketValid(unlockToken, authSession) {
+		return errDeveloperModeLocked
+	}
+
+	if err := writeDevModeState(enabled); err != nil {
+		return fmt.Errorf("error setting dev mode: %w", err)
+	}
+	return nil
+}
+
+var errDeveloperModeLocked = errors.New("developer mode requires a password and two-factor verification")
+
+func bindDevModeSession(authSession string) interface{} {
+	return func(enabled bool, unlockToken string) error {
+		return rpcSetDevModeState(enabled, unlockToken, authSession)
+	}
 }
 
 func rpcGetSSHKeyState() (string, error) {
@@ -975,6 +1044,8 @@ func rpcSetTLSState(state TLSState) error {
 type RPCHandler struct {
 	Func   interface{}
 	Params []string
+	// BindSession supplies transport-authenticated identity, never client params.
+	BindSession func(string) interface{}
 }
 
 // call the handler but recover from a panic to ensure our RPC thread doesn't collapse on malformed calls
@@ -1269,6 +1340,10 @@ func rpcSetWakeOnLanDevices(params SetWakeOnLanDevicesParams) error {
 }
 
 func rpcResetConfig() error {
+	if err := requireDevMode(); err != nil {
+		return err
+	}
+
 	loadedConfig := *defaultConfig
 	config = &loadedConfig
 	if err := SaveConfig(); err != nil {
@@ -1280,6 +1355,10 @@ func rpcResetConfig() error {
 }
 
 func rpcGetConfigRaw() (string, error) {
+	if err := requireDevMode(); err != nil {
+		return "", err
+	}
+
 	configLock.Lock()
 	defer configLock.Unlock()
 
@@ -1292,6 +1371,10 @@ func rpcGetConfigRaw() (string, error) {
 }
 
 func rpcSetConfigRaw(configStr string) error {
+	if err := requireDevMode(); err != nil {
+		return err
+	}
+
 	var newConfig Config
 	if err := json.Unmarshal([]byte(configStr), &newConfig); err != nil {
 		return fmt.Errorf("failed to unmarshal config: %w", err)
@@ -2541,7 +2624,7 @@ var rpcHandlers = map[string]RPCHandler{
 	"getMobileVirtualMouse":    {Func: rpcGetMobileVirtualMouse},
 	"setMobileVirtualMouse":    {Func: rpcSetMobileVirtualMouse, Params: []string{"layout"}},
 	"getDevModeState":          {Func: rpcGetDevModeState},
-	"setDevModeState":          {Func: rpcSetDevModeState, Params: []string{"enabled"}},
+	"setDevModeState":          {BindSession: bindDevModeSession, Params: []string{"enabled", "unlockToken"}},
 	"getSSHKeyState":           {Func: rpcGetSSHKeyState},
 	"setSSHKeyState":           {Func: rpcSetSSHKeyState, Params: []string{"sshKey"}},
 	"getApiKey":                {Func: rpcGetApiKey},

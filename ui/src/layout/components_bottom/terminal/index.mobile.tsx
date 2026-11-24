@@ -1,8 +1,8 @@
 import React, { useCallback, useState } from "react";
-import { Button } from "antd";
+import { Alert, Button } from "antd";
 import { useReactAt } from "i18n-auto-extractor/react";
 
-import { useRTCStore, useSerialStore } from "@/hooks/stores";
+import { useRTCStore, useSerialStore, useSettingsStore } from "@/hooks/stores";
 import TerminalKVM from "@/layout/components_bottom/terminal/TerminalKVM";
 import TerminalSerial from "@/layout/components_bottom/terminal/TerminalSerial";
 import { dark_bd_style, dark_bg_style_fun } from "@/layout/theme_color";
@@ -16,6 +16,10 @@ const MobileTerminal: React.FC = () => {
   const {isDark}=useTheme();
   const kvmTerminal = useRTCStore(state => state.kvmTerminal);
   const serialConsole = useRTCStore(state => state.serialConsole);
+  // The KVM terminal is a root shell on this device; the device only opens the
+  // channel with developer mode on, so the tab stays closed until then.
+  const developerMode = useSettingsStore(state => state.developerMode);
+  const isKVMLocked = !developerMode;
 
   // Indicator light: green only when the serial channel is up AND the backend
   // port is really open (the port state is owned by the server).
@@ -35,20 +39,63 @@ const MobileTerminal: React.FC = () => {
   const renderContent = useCallback(() => {
     switch (activeTab) {
       case "kvm":
-        return (kvmTerminal == null ? <></> :
-            <TerminalKVM
-              type="kvm"
-              dataChannel={kvmTerminal}
-            />
+        if (isKVMLocked) {
+          return (
+            <div className="flex flex-col items-center justify-center h-full p-4">
+              <Alert
+                message={$at("Developer mode is required")}
+                description={$at(
+                  "The KVM terminal runs a shell on this device. Turn on Developer Mode in Settings > Advanced to use it.",
+                )}
+                type="warning"
+                showIcon
+              />
+            </div>
+          );
+        }
+        if (kvmTerminal == null) {
+          return (
+            <div className="flex flex-col items-center justify-center h-full p-4">
+              <Alert
+                message={$at("KVM channel is not open")}
+                description={$at(
+                  "The device opens the KVM channel only while Developer Mode is on. Turn on Developer Mode in Settings > Advanced, or check that the device connection is alive, then reopen the terminal.",
+                )}
+                type="warning"
+                showIcon
+              />
+            </div>
+          );
+        }
+        return (
+          <TerminalKVM
+            type="kvm"
+            dataChannel={kvmTerminal}
+          />
         );
       case "serial":
-        return (serialConsole == null ? <></> :
+        if (serialConsole == null) {
+          return (
+            <div className="flex flex-col items-center justify-center h-full p-4">
+              <Alert
+                message={$at("Serial channel is not open")}
+                description={$at(
+                  "The device did not open the serial channel. Check that the device connection is alive, then reopen the terminal.",
+                )}
+                type="warning"
+                showIcon
+              />
+            </div>
+          );
+        }
+        return (
           <TerminalSerial
             type="serial"
             dataChannel={serialConsole}
-          />);
+          />
+        );
     }
-  },[kvmTerminal, serialConsole,activeTab]);
+  },[kvmTerminal, serialConsole,activeTab,isKVMLocked,$at]);
 
   return (
     <div className="h-full w-full flex flex-col bg-transparent justify-between items-start">

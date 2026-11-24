@@ -5,11 +5,13 @@ import QRCode from "qrcode";
 
 import { Button } from "@components/Button";
 import { InputFieldWithLabel } from "@components/InputField";
+import { PasswordField } from "@components/PasswordField";
 import api from "@/api";
 import notifications from "@/notifications";
 import { useLocalAuthModalStore } from "@/hooks/stores";
 import { secondFactorCredential } from "@/utils/secondFactor";
 import { copyTextToClipboard } from "@/utils/clipboard";
+import { clearDevUnlockTicket } from "@/utils/devModeUnlock";
 
 interface TotpSetupResponse {
   otpauthUrl: string;
@@ -76,6 +78,7 @@ export function Dialog({ onClose }: { onClose: () => void }) {
     await runAuthRequest(async () => {
       const res = await api.POST("/auth/password-local", { password });
       if (res.ok) {
+        clearDevUnlockTicket();
         setModalView("creationSuccess");
         // The rest of the app needs to revalidate the device authMode
         revalidator.revalidate();
@@ -117,6 +120,7 @@ export function Dialog({ onClose }: { onClose: () => void }) {
       });
 
       if (res.ok) {
+        clearDevUnlockTicket();
         setModalView("updateSuccess");
         // The rest of the app needs to revalidate the device authMode
         revalidator.revalidate();
@@ -146,6 +150,7 @@ export function Dialog({ onClose }: { onClose: () => void }) {
         ...(totpEnabled ? secondFactorCredential(code) : {}),
       });
       if (res.ok) {
+        clearDevUnlockTicket();
         setModalView("deleteSuccess");
         // The rest of the app needs to revalidate the device authMode
         revalidator.revalidate();
@@ -185,6 +190,7 @@ export function Dialog({ onClose }: { onClose: () => void }) {
       const res = await api.POST("/auth/totp/activate", { code: code.trim() });
       if (res.ok) {
         const data = await res.json();
+        clearDevUnlockTicket();
         setRecoveryCodes((data.recoveryCodes as string[]) || []);
         setTotpSetup(null);
         setModalView("totpRecoveryCodes");
@@ -205,6 +211,7 @@ export function Dialog({ onClose }: { onClose: () => void }) {
     await runAuthRequest(async () => {
       const res = await api.DELETE("/auth/totp", secondFactorCredential(code));
       if (res.ok) {
+        clearDevUnlockTicket();
         setModalView("totpDisableSuccess");
         revalidator.revalidate();
       } else {
@@ -380,17 +387,15 @@ function CreatePasswordModal({
           e.preventDefault();
         }}
       >
-        <InputFieldWithLabel
+        <PasswordField
           label={$at("New Password")}
-          type="password"
           placeholder={$at("Enter a strong password")}
           value={password}
           autoFocus
           onChange={e => setPassword(e.target.value)}
         />
-        <InputFieldWithLabel
+        <PasswordField
           label={$at("Confirm New Password")}
-          type="password"
           placeholder={$at("Re-enter your password")}
           value={confirmPassword}
           onChange={e => setConfirmPassword(e.target.value)}
@@ -436,9 +441,8 @@ function DeletePasswordModal({
           {$at("Enter your current password to disable local device protection")}
         </p>
       </div>
-      <InputFieldWithLabel
+      <PasswordField
         label={$at("Current Password")}
-        type="password"
         placeholder={$at("Enter your current password")}
         value={password}
         onChange={e => setPassword(e.target.value)}
@@ -502,23 +506,20 @@ function UpdatePasswordModal({
           e.preventDefault();
         }}
       >
-        <InputFieldWithLabel
+        <PasswordField
           label={$at("Current Password")}
-          type="password"
           placeholder={$at("Enter your current password")}
           value={oldPassword}
           onChange={e => setOldPassword(e.target.value)}
         />
-        <InputFieldWithLabel
+        <PasswordField
           label={$at("New Password")}
-          type="password"
           placeholder={$at("Enter a new strong password")}
           value={newPassword}
           onChange={e => setNewPassword(e.target.value)}
         />
-        <InputFieldWithLabel
+        <PasswordField
           label={$at("Confirm New Password")}
-          type="password"
           placeholder={$at("Re-enter your new password")}
           value={confirmNewPassword}
           onChange={e => setConfirmNewPassword(e.target.value)}
@@ -591,9 +592,8 @@ function EnableTotpModal({
           e.preventDefault();
         }}
       >
-        <InputFieldWithLabel
+        <PasswordField
           label={$at("Current Password")}
-          type="password"
           placeholder={$at("Enter your current password")}
           value={password}
           autoFocus

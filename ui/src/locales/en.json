@@ -897,5 +897,14 @@
   "9a33056b3d": "Management Server",
   "6c25a9fe90": "Connect to NetBird Cloud or your own self-hosted management server.",
   "c8e2277ecf": "Cloud",
-  "3a57278321": "Self-hosted"
+  "3a57278321": "Self-hosted",
+  "44d6674316": "Enable Developer Mode?",
+  "db6072bcfc": "Developer mode opens a root shell on this device and the raw configuration editor. Confirm your credentials to continue.",
+  "90c74d47c9": "6-digit code from your authenticator app",
+  "35b1d9493a": "Enter the code from your authenticator app",
+  "01c142551d": "Failed to verify",
+  "1384e50552": "Verifying...",
+  "c59bdac0f7": "Developer mode is required",
+  "2f0c9edb4b": "Developer mode required",
+  "cdee7f9090": "The KVM terminal runs a shell on this device. Turn on Developer Mode in Settings > Advanced to use it."
 }

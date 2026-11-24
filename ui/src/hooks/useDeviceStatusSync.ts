@@ -11,7 +11,21 @@ import {
 
 let usbRevision = 0;
 let connectionGeneration = 0;
+// Developer mode decides whether the KVM terminal and the raw config editors are
+// reachable, so every screen needs it, not just the settings page that can flip
+// it. The revision lets a manual toggle win over a poll that was already in
+// flight when the toggle happened.
+let devModeRevision = 0;
+export const getDevModeRevision = () => devModeRevision;
+export const bumpDevModeRevision = () => {
+  devModeRevision++;
+};
 export const getDeviceStatusGeneration = () => connectionGeneration;
+
+function applyDevMode(value: unknown) {
+  const enabled = Boolean((value as { enabled?: boolean } | null)?.enabled);
+  useSettingsStore.getState().setDeveloperMode(enabled);
+}
 
 function applyUsbState(value: unknown) {
   usbRevision++;
@@ -103,6 +117,7 @@ export function useDeviceStatusSync(
 
     const refresh = () => {
       query("getUSBState", () => usbRevision, applyUsbState, () => applyUsbState("unknown"));
+      query("getDevModeState", getDevModeRevision, applyDevMode, () => applyDevMode(null));
       query("getVideoState", getVideoInputStateRevision, applyVideoState, invalidateVideoInputState);
       query("getUsbEmulationState", currentUsbEmulationEpoch, value => {
         if (typeof value === "boolean") useHidStore.getState().setUsbEmulationEnabled(value);

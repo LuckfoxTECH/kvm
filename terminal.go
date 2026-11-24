@@ -6,11 +6,13 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"sync"
 
 	"github.com/coder/websocket"
 	"github.com/creack/pty"
 	"github.com/gin-gonic/gin"
 	"github.com/pion/webrtc/v4"
+	"golang.org/x/sys/unix"
 )
 
 type TerminalSize struct {
@@ -18,23 +20,98 @@ type TerminalSize struct {
 	Cols int `json:"cols"`
 }
 
+type terminalSession struct {
+	mu           sync.Mutex
+	ptmx         *os.File
+	cmd          *exec.Cmd
+	closed       bool
+	closeChannel func()
+}
+
+func newTerminalSession(closeChannel func()) *terminalSession {
+	devModeMu.Lock()
+	defer devModeMu.Unlock()
+	if !devModeEnabled() {
+		return nil
+	}
+	session := &terminalSession{closeChannel: closeChannel}
+	devTerminals[session] = struct{}{}
+	return session
+}
+
+func (s *terminalSession) start() (*os.File, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, os.ErrClosed
+	}
+	cmd := exec.Command("/bin/sh")
+	ptmx, err := pty.Start(cmd)
+	if err != nil {
+		return nil, err
+	}
+	// PTYs default to blocking I/O; nonblocking mode lets Close interrupt Read.
+	if err := unix.SetNonblock(int(ptmx.Fd()), true); err != nil {
+		_ = cmd.Process.Kill()
+		_ = ptmx.Close()
+		_ = cmd.Wait()
+		return nil, err
+	}
+	s.cmd, s.ptmx = cmd, ptmx
+	return ptmx, nil
+}
+
+func (s *terminalSession) close() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	if s.ptmx != nil {
+		// Interactive shells give foreground commands their own process group.
+		// Use SyscallConn rather than Fd(), which would restore blocking mode.
+		if raw, err := s.ptmx.SyscallConn(); err == nil {
+			_ = raw.Control(func(fd uintptr) {
+				if group, err := unix.IoctlGetInt(int(fd), unix.TIOCGPGRP); err == nil && group > 0 {
+					_ = unix.Kill(-group, unix.SIGKILL)
+				}
+			})
+		}
+		_ = s.ptmx.Close()
+	}
+	if s.cmd != nil && s.cmd.Process != nil {
+		_ = unix.Kill(-s.cmd.Process.Pid, unix.SIGKILL)
+		_ = s.cmd.Process.Kill()
+		go func() { _ = s.cmd.Wait() }()
+	}
+	s.mu.Unlock()
+
+	devModeMu.Lock()
+	delete(devTerminals, s)
+	devModeMu.Unlock()
+	s.closeChannel()
+}
+
 func handleTerminalChannel(d *webrtc.DataChannel) {
 	scopedLogger := terminalLogger.With().
 		Uint16("data_channel_id", *d.ID()).Logger()
 
-	var ptmx *os.File
-	var cmd *exec.Cmd
+	session := newTerminalSession(func() { _ = d.Close() })
+	if session == nil {
+		_ = d.Close()
+		return
+	}
 	d.OnOpen(func() {
-		cmd = exec.Command("/bin/sh")
-		var err error
-		ptmx, err = pty.Start(cmd)
+		ptmx, err := session.start()
 		if err != nil {
 			scopedLogger.Warn().Err(err).Msg("Failed to start pty")
-			d.Close()
+			session.close()
 			return
 		}
 
 		go func() {
+			defer session.close()
 			buf := make([]byte, 1024)
 			for {
 				n, err := ptmx.Read(buf)
@@ -54,7 +131,11 @@ func handleTerminalChannel(d *webrtc.DataChannel) {
 	})
 
 	d.OnMessage(func(msg webrtc.DataChannelMessage) {
-		if ptmx == nil {
+		session.mu.Lock()
+		ptmx := session.ptmx
+		closed := session.closed
+		session.mu.Unlock()
+		if ptmx == nil || closed {
 			return
 		}
 		if msg.IsString {
@@ -83,12 +164,7 @@ func handleTerminalChannel(d *webrtc.DataChannel) {
 	})
 
 	d.OnClose(func() {
-		if ptmx != nil {
-			ptmx.Close()
-		}
-		if cmd != nil && cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
+		session.close()
 		scopedLogger.Info().Msg("Terminal channel closed")
 	})
 
@@ -111,10 +187,14 @@ func handleTerminalWS(c *gin.Context) {
 		c.Status(500)
 		return
 	}
-	defer wsCon.Close(websocket.StatusNormalClosure, "")
+	session := newTerminalSession(func() { _ = wsCon.CloseNow() })
+	if session == nil {
+		_ = wsCon.CloseNow()
+		return
+	}
+	defer session.close()
 
-	cmd := exec.Command("/bin/sh")
-	ptmx, err := pty.Start(cmd)
+	ptmx, err := session.start()
 	if err != nil {
 		scopedLogger.Warn().Err(err).Msg("Failed to start pty")
 		wsCon.Close(websocket.StatusInternalError, "")
@@ -126,6 +206,7 @@ func handleTerminalWS(c *gin.Context) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		defer session.close()
 		buf := make([]byte, 1024)
 		for {
 			n, readErr := ptmx.Read(buf)
@@ -167,9 +248,6 @@ func handleTerminalWS(c *gin.Context) {
 		}
 	}
 
-	_ = ptmx.Close()
-	if cmd.Process != nil {
-		_ = cmd.Process.Kill()
-	}
+	session.close()
 	<-done
 }

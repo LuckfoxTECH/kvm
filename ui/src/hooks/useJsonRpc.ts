@@ -73,7 +73,9 @@ export function useJsonRpc(onRequest?: (payload: JsonRpcRequest) => void) {
 
   const send = useCallback(
     (method: string, params: unknown, callback?: (resp: JsonRpcResponse) => void) => {
-      if (forceHttp) {
+      // Developer unlocks must use the current cookie, not the identity captured
+      // by a WebRTC connection before a password rotation.
+      if (forceHttp || method === "setDevModeState") {
         if (httpSessionInvalidated) {
           requestCounter++;
           const payloadId = requestCounter;

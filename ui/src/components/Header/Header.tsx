@@ -13,6 +13,7 @@ import USBStateStatus from "@components/Header/USBStateStatus";
 import PeerConnectionStatusCard from "@components/Header/PeerConnectionStatusCard";
 import VpnConnectionStatusCard from "@components/Header/VpnConnectionStatusCard";
 import { DEVICE_API } from "@/ui.config";
+import { clearDevUnlockTicket } from "@/utils/devModeUnlock";
 
 import { SelectMenuBasic } from "../SelectMenuBasic";
 import api from "../../api";
@@ -47,6 +48,7 @@ export default function DashboardNavbar({
     const res = await api.POST(logoutUrl);
     if (!res.ok) return;
 
+    clearDevUnlockTicket();
     setUser(null);
     // The root route will redirect to appropriate login page, be it the local one or the cloud one
     navigate("/");

@@ -260,17 +260,23 @@ func setupRouter() *gin.Engine {
 		protected.POST("/auth/totp/activate", handleTotpActivate)
 		protected.DELETE("/auth/totp", handleTotpDisable)
 
+		// Developer mode unlock: verifies the password and, when enrolled, the
+		// second factor before handing out a short lived ticket.
+		protected.POST("/auth/dev/unlock", handleDevUnlock)
+
 		protected.POST("/auth/password-local", handleCreatePassword)
 		protected.PUT("/auth/password-local", handleUpdatePassword)
 		protected.DELETE("/auth/local-password", handleDeletePassword)
 		protected.POST("/storage/upload", handleUploadHttp)
-		protected.POST("/ota/upload", handleOTAUploadHttp)
-		protected.POST("/ota/upload-local-pkg", handleLocalPackageUploadHttp)
+		// Both package install paths are behind the developer mode gate: each one
+		// ends with a package written to the system partitions.
+		protected.POST("/ota/upload", devModeRequiredMiddleware(), handleOTAUploadHttp)
+		protected.POST("/ota/upload-local-pkg", devModeRequiredMiddleware(), handleLocalPackageUploadHttp)
 		protected.GET("/storage/download", handleDownloadHttp)
 		protected.GET("/storage/sd-download", handleSDDownloadHttp)
 		protected.POST("/api/rpc", handleRpcRequest)
 		protected.GET("/api/ice-servers", handleGetIceServers)
-		protected.GET("/terminal/ws", handleTerminalWS)
+		protected.GET("/terminal/ws", devModeRequiredMiddleware(), handleTerminalWS)
 		protected.GET("/serial/ws", handleSerialWS)
 		protected.GET("/video/stream", handleVideoStream)
 	}
@@ -306,7 +312,7 @@ func handleWebRTCSession(c *gin.Context) {
 		return
 	}
 
-	session, err := newSession(SessionConfig{})
+	session, err := newSession(SessionConfig{authSession: cookieValue(c, "authToken")})
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err})
 		return
@@ -465,7 +471,7 @@ func handleLocalWebRTCSignal(c *gin.Context) {
 		return
 	}
 
-	err = handleWebRTCSignalWsMessages(wsCon, source, connectionID, &scopedLogger)
+	err = handleWebRTCSignalWsMessages(wsCon, source, connectionID, cookieValue(c, "authToken"), &scopedLogger)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
@@ -476,6 +482,7 @@ func handleWebRTCSignalWsMessages(
 	wsCon *websocket.Conn,
 	source string,
 	connectionID string,
+	authSession string,
 	scopedLogger *zerolog.Logger,
 ) error {
 	runCtx, cancelRun := context.WithCancel(context.Background())
@@ -583,7 +590,7 @@ func handleWebRTCSignalWsMessages(
 
 			metricConnectionSessionRequestCount.WithLabelValues(sourceType, source).Inc()
 			metricConnectionLastSessionRequestTimestamp.WithLabelValues(sourceType, source).SetToCurrentTime()
-			err = handleSessionRequest(runCtx, wsCon, req, source, &l)
+			err = handleSessionRequest(runCtx, wsCon, req, source, authSession, &l)
 			if err != nil {
 				l.Warn().Str("error", err.Error()).Msg("error starting new session")
 				continue
@@ -1217,6 +1224,7 @@ func handleCreatePassword(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to save configuration"})
 		return
 	}
+	dropAllLocalSessions()
 	dropAllTotpChallenges()
 	clearPendingTotpSecret()
 
@@ -1582,7 +1590,7 @@ func handleRpcRequest(c *gin.Context) {
 		return
 	}
 
-	response, _ := DispatchRPCRequest(req)
+	response, _ := DispatchRPCRequest(req, cookieValue(c, "authToken"))
 
 	if isJSONRPCNotification(req) {
 		c.Status(http.StatusNoContent)
@@ -1663,6 +1671,7 @@ func handleSessionRequest(
 	c *websocket.Conn,
 	req WebRTCSessionRequest,
 	source string,
+	authSession string,
 	scopedLogger *zerolog.Logger,
 ) error {
 	var sourceType = "local"
@@ -1676,10 +1685,11 @@ func handleSessionRequest(
 	defer timer.ObserveDuration()
 
 	session, err := newSession(SessionConfig{
-		ws:         c,
-		LocalIP:    req.IP,
-		ICEServers: req.ICEServers,
-		Logger:     scopedLogger,
+		ws:          c,
+		authSession: authSession,
+		LocalIP:     req.IP,
+		ICEServers:  req.ICEServers,
+		Logger:      scopedLogger,
 	})
 	if err != nil {
 		_ = wsjson.Write(context.Background(), c, gin.H{"error": err})

@@ -30,11 +30,19 @@ const (
 	localSessionTokenBytes = 32
 )
 
+type localSession struct {
+	expiresAt time.Time
+	revoked   chan struct{}
+	timer     *time.Timer
+}
+
 var (
 	localSessionsMu sync.Mutex
-	// localSessions maps SHA-256(token) -> expiry, so a stolen config file or a
+	// localSessions maps SHA-256(token) -> session, so a stolen config file or a
 	// core dump does not hand out live sessions.
-	localSessions = make(map[string]time.Time)
+	localSessions = make(map[string]*localSession)
+	// Password creation also revokes RTC connections opened without a password.
+	anonymousSessionRevoked = make(chan struct{})
 )
 
 // hashLocalSessionToken returns the map key for a token.
@@ -43,11 +51,21 @@ func hashLocalSessionToken(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// revokeLocalSessionLocked also wakes connections bound to the session.
+// Caller holds localSessionsMu.
+func revokeLocalSessionLocked(key string) {
+	if session, ok := localSessions[key]; ok {
+		delete(localSessions, key)
+		session.timer.Stop()
+		close(session.revoked)
+	}
+}
+
 // dropExpiredSessionsLocked removes expired entries. Caller holds the mutex.
 func dropExpiredSessionsLocked(now time.Time) {
-	for key, expiresAt := range localSessions {
-		if now.After(expiresAt) {
-			delete(localSessions, key)
+	for key, session := range localSessions {
+		if !now.Before(session.expiresAt) {
+			revokeLocalSessionLocked(key)
 		}
 	}
 }
@@ -64,7 +82,19 @@ func newLocalSession() (string, error) {
 
 	localSessionsMu.Lock()
 	dropExpiredSessionsLocked(now)
-	localSessions[hashLocalSessionToken(token)] = now.Add(localSessionTTL)
+	key := hashLocalSessionToken(token)
+	session := &localSession{
+		expiresAt: now.Add(localSessionTTL),
+		revoked:   make(chan struct{}),
+	}
+	localSessions[key] = session
+	session.timer = time.AfterFunc(time.Until(session.expiresAt), func() {
+		localSessionsMu.Lock()
+		defer localSessionsMu.Unlock()
+		if localSessions[key] == session {
+			revokeLocalSessionLocked(key)
+		}
+	})
 	localSessionsMu.Unlock()
 
 	return token, nil
@@ -82,15 +112,36 @@ func validLocalSession(token string) bool {
 	localSessionsMu.Lock()
 	defer localSessionsMu.Unlock()
 
-	expiresAt, ok := localSessions[key]
+	session, ok := localSessions[key]
 	if !ok {
 		return false
 	}
-	if now.After(expiresAt) {
-		delete(localSessions, key)
+	if !now.Before(session.expiresAt) {
+		revokeLocalSessionLocked(key)
 		return false
 	}
 	return true
+}
+
+// localSessionRevocation binds a connection to its authentication lifetime.
+// Caller holds configLock so an authentication change cannot race admission.
+func localSessionRevocation(token string) (<-chan struct{}, bool) {
+	localSessionsMu.Lock()
+	defer localSessionsMu.Unlock()
+
+	if config.LocalAuthMode == "noPassword" {
+		return anonymousSessionRevoked, true
+	}
+	key := hashLocalSessionToken(token)
+	session, ok := localSessions[key]
+	if !ok {
+		return nil, false
+	}
+	if !time.Now().Before(session.expiresAt) {
+		revokeLocalSessionLocked(key)
+		return nil, false
+	}
+	return session.revoked, true
 }
 
 // dropLocalSession invalidates one session (logout).
@@ -101,7 +152,7 @@ func dropLocalSession(token string) {
 
 	key := hashLocalSessionToken(token)
 	localSessionsMu.Lock()
-	delete(localSessions, key)
+	revokeLocalSessionLocked(key)
 	localSessionsMu.Unlock()
 }
 
@@ -109,7 +160,11 @@ func dropLocalSession(token string) {
 // changes: a password rotation has to log out anybody holding an old session.
 func dropAllLocalSessions() {
 	localSessionsMu.Lock()
-	localSessions = make(map[string]time.Time)
+	for key := range localSessions {
+		revokeLocalSessionLocked(key)
+	}
+	close(anonymousSessionRevoked)
+	anonymousSessionRevoked = make(chan struct{})
 	localSessionsMu.Unlock()
 }
 
