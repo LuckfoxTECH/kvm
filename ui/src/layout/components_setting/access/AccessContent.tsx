@@ -2345,7 +2345,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 
                           {tailScaleConnectionState === "connecting" && (
                             <div className="flex items-center justify-between gap-x-2">
-                              <p>Connecting...</p>
+                              <p className="text-slate-700 dark:text-slate-300">Connecting...</p>
                               <Button
                                 size="SM"
                                 theme="light"
@@ -2360,10 +2360,10 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                             <div className="space-y-4">
                               <div className="flex items-center gap-x-2 justify-between">
                                 {tailScaleLoginUrl && (
-                                  <p>{$at("Login URL:")} <a href={tailScaleLoginUrl} target="_blank" rel="noopener noreferrer" className="text-blue-600 dark:text-blue-400">LoginUrl</a></p>
+                                  <p className="text-slate-700 dark:text-slate-300">{$at("Login URL:")} <a href={tailScaleLoginUrl} target="_blank" rel="noopener noreferrer" className="text-blue-600 dark:text-blue-400">LoginUrl</a></p>
                                 )}
                                 {!tailScaleLoginUrl && (
-                                  <p>{$at("Wait to obtain the Login URL")}</p>
+                                  <p className="text-slate-700 dark:text-slate-300">{$at("Wait to obtain the Login URL")}</p>
                                 )}
                                 <Button
                                   size="SM"
@@ -2440,7 +2440,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                               <span className="text-sm text-slate-600 dark:text-slate-400">
                                 {$at("Network ID")}
                               </span>
-                              <span className="text-right text-sm font-medium">
+                              <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                                 {zeroTierNetworkID}
                               </span>
                             </div>
@@ -2461,7 +2461,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                               <span className="text-sm text-slate-600 dark:text-slate-400">
                                 {$at("Network ID")}
                               </span>
-                              <span className="text-right text-sm font-medium">
+                              <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                                 {zeroTierNetworkID}
                               </span>
                             </div>
@@ -2469,7 +2469,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                               <span className="text-sm text-slate-600 dark:text-slate-400">
                                 {$at("Network IP")}
                               </span>
-                              <span className="text-right text-sm font-medium">
+                              <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                                 {zeroTierIP}
                               </span>
                             </div> 
@@ -2581,7 +2581,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                               <span className="text-sm text-slate-600 dark:text-slate-400">
                                 {$at("Config Mode")}
                               </span>
-                              <span className="text-right text-sm font-medium">
+                              <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                                 {easyTierConfig.config_mode === "file"
                                   ? $at("Config File")
                                   : $at("Parameters")}
@@ -2593,7 +2593,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                               <span className="text-sm text-slate-600 dark:text-slate-400">
                                 {$at("Network Node")}
                               </span>
-                              <span className="text-right text-sm font-medium">
+                              <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                                 {easyTierConfig.node || tempEasyTierNetworkNode}
                               </span>
                             </div>
@@ -2601,7 +2601,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                               <span className="text-sm text-slate-600 dark:text-slate-400">
                                 {$at("Network Name")}
                               </span>
-                              <span className="text-right text-sm font-medium">
+                              <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                                 {easyTierConfig.name || tempEasyTierNetworkName}
                               </span>
                             </div>
@@ -2609,7 +2609,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                               <span className="text-sm text-slate-600 dark:text-slate-400">
                                 {$at("Network Secret")}
                               </span>
-                              <span className="text-right text-sm font-medium">
+                              <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                                 {easyTierConfig.secret || tempEasyTierNetworkSecret}
                               </span>
                             </div>
@@ -2742,7 +2742,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                               <span className="text-sm text-slate-600 dark:text-slate-400">
                                 {$at("Config Mode")}
                               </span>
-                              <span className="text-right text-sm font-medium">
+                              <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                                 {vntConfig.config_mode === "file" ? $at("Config File") : $at("Parameters")}
                               </span>
                             </div>
@@ -2752,7 +2752,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                                 <span className="text-sm text-slate-600 dark:text-slate-400">
                                   {$at("Config")}
                                 </span>
-                                <span className="text-right text-sm font-medium">
+                                <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                                   {$at("Using config file")}
                                 </span>
                               </div>
@@ -2762,7 +2762,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                                   <span className="text-sm text-slate-600 dark:text-slate-400">
                                     {$at("Token")}
                                   </span>
-                                  <span className="text-right text-sm font-medium">
+                                  <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                                     {vntConfig.token || tempVntToken}
                                   </span>
                                 </div>
@@ -2771,7 +2771,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                                     <span className="text-sm text-slate-600 dark:text-slate-400">
                                       {$at("Device ID")}
                                     </span>
-                                    <span className="text-right text-sm font-medium">
+                                    <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                                       {vntConfig.device_id || tempVntDeviceId}
                                     </span>
                                   </div>
@@ -2781,7 +2781,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                                     <span className="text-sm text-slate-600 dark:text-slate-400">
                                       {$at("Name")}
                                     </span>
-                                    <span className="text-right text-sm font-medium">
+                                    <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                                       {vntConfig.name || tempVntName}
                                     </span>
                                   </div>
@@ -2791,7 +2791,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                                     <span className="text-sm text-slate-600 dark:text-slate-400">
                                       {$at("Server Address")}
                                     </span>
-                                    <span className="text-right text-sm font-medium">
+                                    <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                                       {vntConfig.server_addr || tempVntServerAddr}
                                     </span>
                                   </div>
@@ -2955,7 +2955,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                           <span className="text-sm text-slate-600 dark:text-slate-400">
                             {$at("Config Mode")}
                           </span>
-                          <span className="text-right text-sm font-medium">
+                          <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                             {vnt2Config.config_mode === "file"
                               ? $at("Config File")
                               : vnt2Config.config_mode === "sub"
@@ -2969,7 +2969,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                             <span className="text-sm text-slate-600 dark:text-slate-400">
                               {$at("Config")}
                             </span>
-                            <span className="text-right text-sm font-medium">
+                            <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                               {$at("Using subscription")}
                             </span>
                           </div>
@@ -2978,7 +2978,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                             <span className="text-sm text-slate-600 dark:text-slate-400">
                               {$at("Config")}
                             </span>
-                            <span className="text-right text-sm font-medium">
+                            <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                               {$at("Using config file")}
                             </span>
                           </div>
@@ -2988,7 +2988,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                               <span className="text-sm text-slate-600 dark:text-slate-400">
                                 {$at("Network Code")}
                               </span>
-                              <span className="text-right text-sm font-medium">
+                              <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                                 {vnt2Config.network_code || tempVnt2NetworkCode}
                               </span>
                             </div>
@@ -2997,7 +2997,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                                 <span className="text-sm text-slate-600 dark:text-slate-400">
                                   {$at("Device ID")}
                                 </span>
-                                <span className="text-right text-sm font-medium">
+                                <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                                   {vnt2Config.device_id || tempVnt2DeviceId}
                                 </span>
                               </div>
@@ -3007,7 +3007,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                                 <span className="text-sm text-slate-600 dark:text-slate-400">
                                   {$at("Name")}
                                 </span>
-                                <span className="text-right text-sm font-medium">
+                                <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                                   {vnt2Config.name || tempVnt2Name}
                                 </span>
                               </div>
@@ -3017,7 +3017,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                                 <span className="text-sm text-slate-600 dark:text-slate-400">
                                   {$at("Server Address")}
                                 </span>
-                                <span className="text-right text-sm font-medium">
+                                <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                                   {vnt2Config.server_addr || tempVnt2ServerAddr}
                                 </span>
                               </div>
@@ -3029,7 +3029,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                           <span className="text-sm text-slate-600 dark:text-slate-400">
                             {$at("Control Port")}
                           </span>
-                          <span className="text-right text-sm font-medium">
+                          <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                             {vnt2Config.ctrl_port === 0 ? $at("Disabled") : vnt2Config.ctrl_port ?? 29871}
                           </span>
                         </div>

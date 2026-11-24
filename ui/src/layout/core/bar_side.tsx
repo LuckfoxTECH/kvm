@@ -41,7 +41,7 @@ export default  function SidebarContainer(props: SidebarContainerProps) {
         <AnimatePresence>
           <>
           {isDesktop&&
-            <StatsSidebar title={$at("Connection Stats")} targetView={"connection-stats"} className={"p-[20px]"}>
+            <StatsSidebar title={$at("Stats")} targetView={"connection-stats"} className={"p-[20px]"}>
             <ConnectionStatsSidebar />
           </StatsSidebar>}
 

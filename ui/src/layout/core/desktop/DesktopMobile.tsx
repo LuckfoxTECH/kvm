@@ -239,7 +239,7 @@ export default function MobileDesktop({ isFullscreen }: { isFullscreen?: number 
         drawerRender={() => (<SettingsVideoSide/>)}
       />
       <EnhancedDrawer
-        title={$at("Connection Stats")}
+        title={$at("Stats")}
         targetView={"connection-stats"}
         placement={"bottom"}
         drawerRender={() => (<ConnectionStatsSidebar/>)}
