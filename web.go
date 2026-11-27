@@ -1725,29 +1725,96 @@ func handleSessionRequest(
 // cycles.
 const maxRequestBodyBytes = 1 << 20
 
-// maxUploadBytes caps the streaming uploads. Their handlers write straight to
-// disk instead of buffering, so the cap only bounds how much a single session can
-// put on the filesystem, not memory. Firmware images are tens of MiB.
+// maxUploadBytes caps the streaming upload routes that write to a fixed medium.
+// Their handlers write straight to disk instead of buffering, so the cap only
+// bounds how much a single session can put on that medium, not memory. Firmware
+// images are tens of MiB.
 const maxUploadBytes = 512 << 20
+
+// maxStorageUploadBytes is the ceiling for the storage uploads, whose real cap is
+// the free space of the medium they target. The ceiling keeps one request from
+// reserving the whole of a very large card.
+const maxStorageUploadBytes = 64 << 30
+
+// storageUploadRoute serves two media: the eMMC share folder and the SD card. Its
+// body cap is therefore resolved per request from the medium the pending upload
+// was opened on, instead of from the route.
+const storageUploadRoute = "/storage/upload"
 
 // uploadRoutes stream their bodies to disk and therefore get the upload cap
 // instead of the JSON one. Keyed by gin's route pattern.
 var uploadRoutes = map[string]int64{
-	"/storage/upload":       maxUploadBytes,
 	"/ota/upload":           maxUploadBytes,
 	"/ota/upload-local-pkg": maxUploadBytes,
 }
 
+// storageUploadLimit returns the body cap for a storage upload. The medium is
+// read from the pending upload the start RPC registered, so an eMMC share folder
+// upload is limited by /userdata and an SD card upload by the card. An unknown
+// uploadId falls back to the generic upload cap; the handler rejects such a body
+// anyway.
+func storageUploadLimit(uploadId string) int64 {
+	info, ok := pendingUploadInfoByID(uploadId)
+	if !ok {
+		return maxUploadBytes
+	}
+	capacity, err := uploadCapacity(info.Dir, uploadId, info.AllowLowSpace)
+	if err != nil {
+		return maxUploadBytes
+	}
+	if capacity > maxStorageUploadBytes {
+		capacity = maxStorageUploadBytes
+	}
+	// The body carries only the bytes still missing, so a client that names a size
+	// smaller than the medium's free space cannot stream the difference.
+	if remaining := info.Size - info.AlreadyUploadedBytes; remaining > 0 && remaining < capacity {
+		capacity = remaining
+	}
+	return capacity
+}
+
+// storageUploadRejectedMessage explains a refused storage upload. Free space on
+// the target medium is the only reason the limiter turns one away before the
+// handler runs, so the message names that medium and what is left on it.
+func storageUploadRejectedMessage(uploadId string) string {
+	dir := imagesFolder
+	allowLowSpace := false
+	if info, ok := pendingUploadInfoByID(uploadId); ok {
+		dir = info.Dir
+		allowLowSpace = info.AllowLowSpace
+	}
+	capacity, err := uploadCapacity(dir, uploadId, allowLowSpace)
+	if err != nil {
+		return "not enough free space on " + dir
+	}
+	return fmt.Sprintf("not enough free space on %s: %s available", dir, formatByteCount(capacity))
+}
+
 // limitRequestBody rejects oversized requests and hard-caps the reader so a
 // body sent without Content-Length (chunked) is bounded as well.
-func limitRequestBody(limit int64) gin.HandlerFunc {
+func limitRequestBody(defaultLimit int64) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		limit := limit
+		limit := defaultLimit
+		storageUpload := false
 		if routeLimit, ok := uploadRoutes[c.FullPath()]; ok {
 			limit = routeLimit
+		} else if c.FullPath() == storageUploadRoute {
+			storageUpload = true
+			limit = storageUploadLimit(c.Query("uploadId"))
 		}
 
 		if c.Request.ContentLength > limit {
+			if storageUpload {
+				uploadId := c.Query("uploadId")
+				// The start RPC has already opened the .incomplete file. Releasing the
+				// entry here keeps the descriptor from leaking; the partial file stays on
+				// disk so the client can resume it. Build the message first, it needs the
+				// entry to resolve the medium.
+				message := storageUploadRejectedMessage(uploadId)
+				releasePendingUpload(uploadId)
+				c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": message})
+				return
+			}
 			c.AbortWithStatusJSON(http.StatusRequestEntityTooLarge, gin.H{"error": "request body too large"})
 			return
 		}

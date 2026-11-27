@@ -198,6 +198,99 @@ var nbdDevice *NBDDevice
 const imagesFolder = "/userdata/picokvm/share"
 const SDImagesFolder = "/mnt/sdcard"
 
+// uploadFreeSpaceReserve is the headroom kept free on the medium an upload lands
+// on. On an eMMC boot it protects /userdata, which also carries the OTA package,
+// the config and the binaries; on an SD card it keeps the filesystem usable
+// instead of leaving it with no room for its own metadata. When the system boots
+// from the card the share folder sits on that card too, so local uploads get the
+// same protection there.
+const uploadFreeSpaceReserve = 128 << 20
+
+// uploadPendingBytes reports how many bytes the pending uploads on dir still have
+// to write, ignoring exclude. Reservations have to be counted: bytes accepted but
+// not yet on disk are missing from the free space figure, so without this two
+// concurrent uploads could both claim the same room.
+func uploadPendingBytes(dir, exclude string) int64 {
+	pendingUploadsMutex.Lock()
+	defer pendingUploadsMutex.Unlock()
+	var total int64
+	for uploadId, upload := range pendingUploads {
+		if uploadId == exclude || upload.Dir != dir {
+			continue
+		}
+		if remaining := upload.Size - upload.AlreadyUploadedBytes; remaining > 0 {
+			total += remaining
+		}
+	}
+	return total
+}
+
+// uploadCapacity reports how many more bytes fit on the filesystem holding dir,
+// minus the reserve and what the other pending uploads there still expect to
+// write. Bavail is used rather than Bfree so the blocks the kernel keeps for root
+// are not counted as writable. allowLowSpace drops the reserve for users who
+// accepted the warning about eating the headroom the system keeps for itself.
+func uploadCapacity(dir, exclude string, allowLowSpace bool) (int64, error) {
+	var stat syscall.Statfs_t
+	if err := syscall.Statfs(dir, &stat); err != nil {
+		return 0, fmt.Errorf("failed to read free space of %s: %w", dir, err)
+	}
+	free := int64(stat.Bavail) * int64(stat.Bsize)
+	if !allowLowSpace {
+		free -= uploadFreeSpaceReserve
+	}
+	free -= uploadPendingBytes(dir, exclude)
+	if free <= 0 {
+		return 0, nil
+	}
+	return free, nil
+}
+
+// checkUploadFits rejects an upload whose remaining bytes cannot land on dir.
+// Only the bytes still to be streamed are compared, so resuming a partially
+// uploaded image needs the remainder free, not the whole file.
+func checkUploadFits(dir string, remaining int64, allowLowSpace bool) error {
+	if remaining <= 0 {
+		return nil
+	}
+	// The upload being started is not registered yet, so nothing is excluded.
+	capacity, err := uploadCapacity(dir, "", allowLowSpace)
+	if err != nil {
+		return err
+	}
+	if remaining > capacity {
+		return fmt.Errorf("not enough free space on %s: upload needs %s more, %s available",
+			dir, formatByteCount(remaining), formatByteCount(capacity))
+	}
+	return nil
+}
+
+// checkResumableUpload rejects a resume that can never finish. A .incomplete left
+// behind that is already at least as large as the file the client names would
+// stream nothing, never match the expected size, and stay on disk forever, so the
+// user is asked to clear it instead.
+func checkResumableUpload(filename string, size, alreadyUploadedBytes int64) error {
+	if alreadyUploadedBytes < size {
+		return nil
+	}
+	return fmt.Errorf("stale partial upload of %q holds %s, delete %s.incomplete and retry",
+		filename, formatByteCount(alreadyUploadedBytes), filename)
+}
+
+// formatByteCount renders a byte count for the messages the UI shows verbatim.
+func formatByteCount(n int64) string {
+	const unit = 1024
+	if n < unit {
+		return fmt.Sprintf("%d B", n)
+	}
+	div, exp := int64(unit), 0
+	for m := n / unit; m >= unit; m /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
+}
+
 func initImagesFolder() error {
 	err := os.MkdirAll(imagesFolder, 0755)
 	if err != nil {
@@ -773,25 +866,45 @@ func rpcMountWithSDStorage(filename string, mode VirtualMediaMode) error {
 }
 
 type StorageSpace struct {
-	BytesUsed int64 `json:"bytesUsed"`
-	BytesFree int64 `json:"bytesFree"`
+	BytesUsed  int64 `json:"bytesUsed"`
+	BytesFree  int64 `json:"bytesFree"`
+	BytesAvail int64 `json:"bytesAvail"`
+}
+
+// storageSpaceOf reports the space of the filesystem holding dir in the same terms
+// the upload limiter uses: the reserve an upload may not touch counts as used, so
+// the bar the UI draws and the file size it accepts cannot disagree. BytesAvail is
+// the same figure without the reserve, so a client can tell an upload that fits
+// only by eating into it from one that cannot fit at all.
+func storageSpaceOf(dir string) (*StorageSpace, error) {
+	var stat syscall.Statfs_t
+	if err := syscall.Statfs(dir, &stat); err != nil {
+		return nil, err
+	}
+	blockSize := int64(stat.Bsize)
+	totalSpace := int64(stat.Blocks) * blockSize
+	// Bavail is what a non-root writer may actually use.
+	availSpace := int64(stat.Bavail) * blockSize
+	if availSpace < 0 {
+		availSpace = 0
+	}
+	freeSpace := availSpace - uploadFreeSpaceReserve
+	if freeSpace <= 0 {
+		freeSpace = 0
+	}
+	return &StorageSpace{
+		BytesUsed:  totalSpace - freeSpace,
+		BytesFree:  freeSpace,
+		BytesAvail: availSpace,
+	}, nil
 }
 
 func rpcGetStorageSpace() (*StorageSpace, error) {
-	var stat syscall.Statfs_t
-	err := syscall.Statfs(imagesFolder, &stat)
+	space, err := storageSpaceOf(imagesFolder)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get storage stats: %v", err)
 	}
-
-	totalSpace := stat.Blocks * uint64(stat.Bsize)
-	freeSpace := stat.Bfree * uint64(stat.Bsize)
-	usedSpace := totalSpace - freeSpace
-
-	return &StorageSpace{
-		BytesUsed: int64(usedSpace),
-		BytesFree: int64(freeSpace),
-	}, nil
+	return space, nil
 }
 
 type StorageFile struct {
@@ -859,6 +972,7 @@ func rpcDeleteStorageFile(filename string) error {
 	if err != nil {
 		return fmt.Errorf("failed to delete file: %v", err)
 	}
+	releasePendingUploadsFor(imagesFolder, sanitizedFilename)
 
 	// Clear auto-mount config if the deleted file was set for auto-mount
 	if config.AutoMountImage != nil && config.AutoMountImage.Filename == sanitizedFilename && config.AutoMountImage.Source == "kvm" {
@@ -878,7 +992,7 @@ type StorageFileUpload struct {
 
 const uploadIdPrefix = "upload_"
 
-func rpcStartStorageFileUpload(filename string, size int64) (*StorageFileUpload, error) {
+func rpcStartStorageFileUpload(filename string, size int64, allowLowSpace bool) (*StorageFileUpload, error) {
 	sanitizedFilename, err := sanitizeFilename(filename)
 	if err != nil {
 		return nil, err
@@ -891,23 +1005,32 @@ func rpcStartStorageFileUpload(filename string, size int64) (*StorageFileUpload,
 		return nil, fmt.Errorf("file already exists: %s", sanitizedFilename)
 	}
 
+	// An interrupted transfer may still hold a descriptor on this exact .incomplete
+	// file. Resuming while it does would give the medium two appenders and let the
+	// stale handler rename a file the new one is still writing. Dropping it here
+	// also takes its reservation out of the capacity check, so the bytes already on
+	// disk are not charged to the resume twice.
+	releasePendingUploadsFor(imagesFolder, sanitizedFilename)
+
 	var alreadyUploadedBytes int64 = 0
 	if stat, err := os.Stat(uploadPath); err == nil {
 		alreadyUploadedBytes = stat.Size()
 	}
+	if err := checkResumableUpload(sanitizedFilename, size, alreadyUploadedBytes); err != nil {
+		return nil, err
+	}
 
-	uploadId := uploadIdPrefix + uuid.New().String()
+	// The share folder sits on /userdata: the eMMC one on an eMMC boot, the card's
+	// own userdata when the system boots from the SD card.
+	if err := checkUploadFits(imagesFolder, size-alreadyUploadedBytes, allowLowSpace); err != nil {
+		return nil, err
+	}
+
 	file, err := os.OpenFile(uploadPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open file for upload: %v", err)
 	}
-	pendingUploadsMutex.Lock()
-	pendingUploads[uploadId] = pendingUpload{
-		File:                 file,
-		Size:                 size,
-		AlreadyUploadedBytes: alreadyUploadedBytes,
-	}
-	pendingUploadsMutex.Unlock()
+	uploadId := registerPendingUpload(uploadIdPrefix, file, imagesFolder, size, alreadyUploadedBytes, allowLowSpace)
 	return &StorageFileUpload{
 		AlreadyUploadedBytes: alreadyUploadedBytes,
 		DataChannel:          uploadId,
@@ -918,10 +1041,173 @@ type pendingUpload struct {
 	File                 *os.File
 	Size                 int64
 	AlreadyUploadedBytes int64
+	// Dir is the medium the .incomplete file was opened on. The request body cap
+	// and the free space check both follow it, so the eMMC share folder and the
+	// SD card are limited independently.
+	Dir string
+	// AllowLowSpace records that the user accepted uploading into the reserve. The
+	// body cap has to use the same relaxed capacity the admission check used, or
+	// the transfer the device just agreed to would end in a 413.
+	AllowLowSpace bool
+	// LastActivity is refreshed as bytes arrive; the reaper drops the handles of
+	// uploads that were accepted and then abandoned.
+	LastActivity time.Time
 }
 
-var pendingUploads = make(map[string]pendingUpload)
+var pendingUploads = make(map[string]*pendingUpload)
 var pendingUploadsMutex sync.Mutex
+
+// registerPendingUpload records an accepted upload. The caller has already
+// opened the file, so a failure on that path leaves no entry behind.
+func registerPendingUpload(prefix string, file *os.File, dir string, size, alreadyUploadedBytes int64, allowLowSpace bool) string {
+	uploadId := prefix + uuid.New().String()
+	pendingUploadsMutex.Lock()
+	pendingUploads[uploadId] = &pendingUpload{
+		File:                 file,
+		Size:                 size,
+		AlreadyUploadedBytes: alreadyUploadedBytes,
+		Dir:                  dir,
+		AllowLowSpace:        allowLowSpace,
+		LastActivity:         time.Now(),
+	}
+	pendingUploadsMutex.Unlock()
+	return uploadId
+}
+
+// pendingUploadInfo is an immutable view of a pending upload for callers that
+// only ask about sizes and media. AlreadyUploadedBytes advances while bytes
+// stream, so it must never be read off the live entry without the lock.
+type pendingUploadInfo struct {
+	Dir                  string
+	Size                 int64
+	AlreadyUploadedBytes int64
+	AllowLowSpace        bool
+}
+
+// pendingUploadInfoByID returns the view of uploadId, or false when the id is
+// unknown or the upload has already been released.
+func pendingUploadInfoByID(uploadId string) (pendingUploadInfo, bool) {
+	pendingUploadsMutex.Lock()
+	defer pendingUploadsMutex.Unlock()
+	upload, ok := pendingUploads[uploadId]
+	if !ok {
+		return pendingUploadInfo{}, false
+	}
+	return pendingUploadInfo{
+		Dir:                  upload.Dir,
+		Size:                 upload.Size,
+		AlreadyUploadedBytes: upload.AlreadyUploadedBytes,
+		AllowLowSpace:        upload.AllowLowSpace,
+	}, true
+}
+
+// pendingUploadByID returns the entry for uploadId, or nil when the id is
+// unknown or the upload has already been released.
+func pendingUploadByID(uploadId string) *pendingUpload {
+	pendingUploadsMutex.Lock()
+	defer pendingUploadsMutex.Unlock()
+	return pendingUploads[uploadId]
+}
+
+// touchPendingUpload records progress: the reaper is kept off a live transfer and
+// the bytes already on disk stop counting as pending, so the room a concurrent
+// upload is told it may use stays accurate instead of being reserved twice.
+func touchPendingUpload(uploadId string, written int64) {
+	pendingUploadsMutex.Lock()
+	if upload, ok := pendingUploads[uploadId]; ok {
+		upload.LastActivity = time.Now()
+		upload.AlreadyUploadedBytes = written
+	}
+	pendingUploadsMutex.Unlock()
+}
+
+// releasePendingUpload drops the entry for uploadId and closes its file handle.
+// The partial .incomplete file stays on disk so the next start request resumes
+// it. Both upload handlers and the request body limiter use this: a request the
+// limiter rejects never reaches the handler that would otherwise own cleanup.
+func releasePendingUpload(uploadId string) {
+	pendingUploadsMutex.Lock()
+	upload, ok := pendingUploads[uploadId]
+	if ok {
+		delete(pendingUploads, uploadId)
+	}
+	pendingUploadsMutex.Unlock()
+	if ok {
+		_ = upload.File.Close()
+	}
+}
+
+// releasePendingUploadsFor drops every pending upload that writes the .incomplete
+// file of filename in dir. Deleting that file cancels the transfer behind it;
+// leaving the entry alone would keep a descriptor on an unlinked file and let its
+// handler act on a path that a later upload may already own.
+func releasePendingUploadsFor(dir, filename string) {
+	target := filename
+	if !strings.HasSuffix(target, ".incomplete") {
+		target += ".incomplete"
+	}
+	target = path.Join(dir, target)
+	pendingUploadsMutex.Lock()
+	targets := make([]string, 0, len(pendingUploads))
+	for uploadId, upload := range pendingUploads {
+		if upload.File.Name() == target {
+			targets = append(targets, uploadId)
+		}
+	}
+	pendingUploadsMutex.Unlock()
+	for _, uploadId := range targets {
+		releasePendingUpload(uploadId)
+	}
+}
+
+// releasePendingUploadsInDir drops every pending upload writing to dir. Called
+// when the medium goes away itself (unmount, reset, format): the handlers would
+// otherwise keep writing to a device that no longer carries the filesystem the
+// bytes were accepted against.
+func releasePendingUploadsInDir(dir string) {
+	pendingUploadsMutex.Lock()
+	targets := make([]string, 0, len(pendingUploads))
+	for uploadId, upload := range pendingUploads {
+		if upload.Dir == dir {
+			targets = append(targets, uploadId)
+		}
+	}
+	pendingUploadsMutex.Unlock()
+	for _, uploadId := range targets {
+		releasePendingUpload(uploadId)
+	}
+}
+
+// pendingUploadIdleTimeout is how long an accepted upload may go without
+// receiving bytes. The start RPC opens the file before any body arrives, so an
+// upload abandoned at that point would keep a descriptor until the next restart.
+const pendingUploadIdleTimeout = 10 * time.Minute
+
+func init() {
+	go func() {
+		for {
+			time.Sleep(time.Minute)
+			reapIdlePendingUploads()
+		}
+	}()
+}
+
+func reapIdlePendingUploads() {
+	now := time.Now()
+	stale := make([]*pendingUpload, 0)
+	pendingUploadsMutex.Lock()
+	for uploadId, upload := range pendingUploads {
+		if now.Sub(upload.LastActivity) > pendingUploadIdleTimeout {
+			stale = append(stale, upload)
+			delete(pendingUploads, uploadId)
+		}
+	}
+	pendingUploadsMutex.Unlock()
+	for _, upload := range stale {
+		logger.Warn().Str("file", upload.File.Name()).Msg("releasing idle pending upload")
+		_ = upload.File.Close()
+	}
+}
 
 type UploadProgress struct {
 	Size                 int64
@@ -931,16 +1217,13 @@ type UploadProgress struct {
 func handleUploadChannel(d *webrtc.DataChannel) {
 	defer d.Close()
 	uploadId := d.Label()
-	pendingUploadsMutex.Lock()
-	pendingUpload, ok := pendingUploads[uploadId]
-	pendingUploadsMutex.Unlock()
-	if !ok {
+	pendingUpload := pendingUploadByID(uploadId)
+	if pendingUpload == nil {
 		logger.Warn().Str("uploadId", uploadId).Msg("upload channel opened for unknown upload")
 		return
 	}
 	totalBytesWritten := pendingUpload.AlreadyUploadedBytes
 	defer func() {
-		pendingUpload.File.Close()
 		if totalBytesWritten == pendingUpload.Size {
 			newName := strings.TrimSuffix(pendingUpload.File.Name(), ".incomplete")
 			err := os.Rename(pendingUpload.File.Name(), newName)
@@ -952,25 +1235,28 @@ func handleUploadChannel(d *webrtc.DataChannel) {
 		} else {
 			logger.Warn().Str("uploadId", uploadId).Msg("uploaded ended before the complete file received")
 		}
-		pendingUploadsMutex.Lock()
-		delete(pendingUploads, uploadId)
-		pendingUploadsMutex.Unlock()
+		releasePendingUpload(uploadId)
 	}()
 	uploadComplete := make(chan struct{})
+	var uploadCompleteOnce sync.Once
+	finish := func() {
+		uploadCompleteOnce.Do(func() { close(uploadComplete) })
+	}
 	lastProgressTime := time.Now()
 	d.OnMessage(func(msg webrtc.DataChannelMessage) {
 		bytesWritten, err := pendingUpload.File.Write(msg.Data)
 		if err != nil {
 			logger.Warn().Err(err).Str("uploadId", uploadId).Msg("failed to write to file")
-			close(uploadComplete)
+			finish()
 			return
 		}
 		totalBytesWritten += int64(bytesWritten)
+		touchPendingUpload(uploadId, totalBytesWritten)
 
 		sendProgress := time.Since(lastProgressTime) >= 200*time.Millisecond
 		if totalBytesWritten >= pendingUpload.Size {
 			sendProgress = true
-			close(uploadComplete)
+			finish()
 		}
 
 		if sendProgress {
@@ -991,23 +1277,26 @@ func handleUploadChannel(d *webrtc.DataChannel) {
 		}
 	})
 
+	// A channel the client closes before the last byte, or one the session tears
+	// down, never calls OnMessage again: without this the handler would keep the
+	// file handle until the idle reaper notices, which is a minute of leak per
+	// abandoned transfer.
+	d.OnClose(finish)
+
 	// Block until upload is complete
 	<-uploadComplete
 }
 
 func handleUploadHttp(c *gin.Context) {
 	uploadId := c.Query("uploadId")
-	pendingUploadsMutex.Lock()
-	pendingUpload, ok := pendingUploads[uploadId]
-	pendingUploadsMutex.Unlock()
-	if !ok {
+	pendingUpload := pendingUploadByID(uploadId)
+	if pendingUpload == nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Upload not found"})
 		return
 	}
 
 	totalBytesWritten := pendingUpload.AlreadyUploadedBytes
 	defer func() {
-		pendingUpload.File.Close()
 		if totalBytesWritten == pendingUpload.Size {
 			newName := strings.TrimSuffix(pendingUpload.File.Name(), ".incomplete")
 			err := os.Rename(pendingUpload.File.Name(), newName)
@@ -1019,9 +1308,7 @@ func handleUploadHttp(c *gin.Context) {
 		} else {
 			logger.Warn().Str("uploadId", uploadId).Msg("uploaded ended before the complete file received")
 		}
-		pendingUploadsMutex.Lock()
-		delete(pendingUploads, uploadId)
-		pendingUploadsMutex.Unlock()
+		releasePendingUpload(uploadId)
 	}()
 
 	reader := c.Request.Body
@@ -1029,6 +1316,12 @@ func handleUploadHttp(c *gin.Context) {
 	for {
 		n, err := reader.Read(buffer)
 		if err != nil && err != io.EOF {
+			if isBodyTooLarge(err) {
+				// A body sent without a Content-Length is only cut off here, after the
+				// limiter has already let the request through.
+				c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": storageUploadRejectedMessage(uploadId)})
+				return
+			}
 			logger.Warn().Err(err).Str("uploadId", uploadId).Msg("failed to read from request body")
 			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to read upload data"})
 			return
@@ -1042,6 +1335,7 @@ func handleUploadHttp(c *gin.Context) {
 				return
 			}
 			totalBytesWritten += int64(bytesWritten)
+			touchPendingUpload(uploadId, totalBytesWritten)
 		}
 
 		if err == io.EOF {
@@ -1073,23 +1367,17 @@ func handleDownloadHttp(c *gin.Context) {
 
 // SD Card
 func rpcGetSDStorageSpace() (*StorageSpace, error) {
-	var stat syscall.Statfs_t
-	err := syscall.Statfs(SDImagesFolder, &stat)
+	space, err := storageSpaceOf(SDImagesFolder)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get SD storage stats: %v", err)
 	}
-
-	totalSpace := stat.Blocks * uint64(stat.Bsize)
-	freeSpace := stat.Bfree * uint64(stat.Bsize)
-	usedSpace := totalSpace - freeSpace
-
-	return &StorageSpace{
-		BytesUsed: int64(usedSpace),
-		BytesFree: int64(freeSpace),
-	}, nil
+	return space, nil
 }
 
 func rpcResetSDStorage() error {
+	// Reset unbinds the controller, so anything still streaming to the card loses
+	// its device underneath it.
+	releasePendingUploadsInDir(SDImagesFolder)
 	err := os.WriteFile("/sys/bus/platform/drivers/dwmmc_rockchip/unbind", []byte("ffaa0000.mmc"), 0644)
 	if err != nil {
 		logger.Error().Err(err).Msg("failed to unbind mmc")
@@ -1125,6 +1413,7 @@ func rpcMountSDStorage() error {
 }
 
 func rpcUnmountSDStorage() error {
+	releasePendingUploadsInDir(SDImagesFolder)
 	err := os.WriteFile("/sys/bus/platform/drivers/dwmmc_rockchip/unbind", []byte("ffaa0000.mmc"), 0644)
 	if err != nil {
 		logger.Error().Err(err).Msg("failed to unbind mmc")
@@ -1147,6 +1436,9 @@ func rpcFormatSDStorage(confirm bool, fsType string) error {
 	if !confirm {
 		return fmt.Errorf("format not confirmed")
 	}
+	// Formatting replaces the filesystem: an upload still holding bytes for the old
+	// one would either fail mid-way or write into a partition being rewritten.
+	releasePendingUploadsInDir(SDImagesFolder)
 	if _, err := os.Stat("/dev/mmcblk1"); err != nil {
 		if os.IsNotExist(err) {
 			return fmt.Errorf("sd device not found: /dev/mmcblk1")
@@ -1297,6 +1589,7 @@ func rpcDeleteSDStorageFile(filename string) error {
 	if err != nil {
 		return fmt.Errorf("failed to delete file: %v", err)
 	}
+	releasePendingUploadsFor(SDImagesFolder, sanitizedFilename)
 
 	// Clear auto-mount config if the deleted file was set for auto-mount
 	if config.AutoMountImage != nil && config.AutoMountImage.Filename == sanitizedFilename && config.AutoMountImage.Source == "sd" {
@@ -1370,7 +1663,7 @@ type SDStorageFileUpload struct {
 
 const SDUploadIdPrefix = "upload_"
 
-func rpcStartSDStorageFileUpload(filename string, size int64) (*SDStorageFileUpload, error) {
+func rpcStartSDStorageFileUpload(filename string, size int64, allowLowSpace bool) (*SDStorageFileUpload, error) {
 	sanitizedFilename, err := sanitizeFilename(filename)
 	if err != nil {
 		return nil, err
@@ -1383,23 +1676,42 @@ func rpcStartSDStorageFileUpload(filename string, size int64) (*SDStorageFileUpl
 		return nil, fmt.Errorf("file already exists: %s", sanitizedFilename)
 	}
 
+	// Same as the share folder: a stale handler on this .incomplete file has to go
+	// before the resume opens its own descriptor on it.
+	releasePendingUploadsFor(SDImagesFolder, sanitizedFilename)
+
 	var alreadyUploadedBytes int64 = 0
 	if stat, err := os.Stat(uploadPath); err == nil {
 		alreadyUploadedBytes = stat.Size()
 	}
+	if err := checkResumableUpload(sanitizedFilename, size, alreadyUploadedBytes); err != nil {
+		return nil, err
+	}
 
-	uploadId := SDUploadIdPrefix + uuid.New().String()
+	// The card has to be mounted before its free space means anything: an unmounted
+	// /mnt/sdcard resolves to the eMMC rootfs, and the upload would fill that.
+	// Every way the check can fail is folded into one message so the UI never has to
+	// tell a raw Go error from a reason token.
+	status, statusErr := rpcGetSDMountStatus()
+	if statusErr != nil {
+		logger.Warn().Err(statusErr).Msg("failed to check sd card for upload")
+	}
+	if status == nil || statusErr != nil || status.Status != SDMountOK {
+		reason := "mount_failed"
+		if status != nil && status.Reason != "" {
+			reason = status.Reason
+		}
+		return nil, fmt.Errorf("sd card is not available: %s", reason)
+	}
+	if err := checkUploadFits(SDImagesFolder, size-alreadyUploadedBytes, allowLowSpace); err != nil {
+		return nil, err
+	}
+
 	file, err := os.OpenFile(uploadPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open file for upload: %v", err)
 	}
-	pendingUploadsMutex.Lock()
-	pendingUploads[uploadId] = pendingUpload{
-		File:                 file,
-		Size:                 size,
-		AlreadyUploadedBytes: alreadyUploadedBytes,
-	}
-	pendingUploadsMutex.Unlock()
+	uploadId := registerPendingUpload(SDUploadIdPrefix, file, SDImagesFolder, size, alreadyUploadedBytes, allowLowSpace)
 	return &SDStorageFileUpload{
 		AlreadyUploadedBytes: alreadyUploadedBytes,
 		DataChannel:          uploadId,

@@ -14,7 +14,22 @@ import { cx } from "@/cva.config";
 import { formatters } from "@/utils";
 import { text_primary_color } from "@/layout/theme_color";
 
+import { uploadStartErrorMessage } from "./uploadErrorMessage";
+
 import UploadSvg from "@/assets/second/upload.svg?react";
+
+// parseUploadErrorMessage prefers the message the device put in the response body:
+// the upload routes answer a refused body with a JSON error that names the medium
+// and the space left on it.
+function parseUploadErrorMessage(xhr: XMLHttpRequest, fallback: string): string {
+  try {
+    const parsed = JSON.parse(xhr.responseText) as { error?: string };
+    if (parsed?.error) return parsed.error;
+  } catch {
+    // The body is not the JSON error shape, fall back to the status text.
+  }
+  return fallback || `HTTP ${xhr.status}`;
+}
 
 
 export function FileUploader({
@@ -39,6 +54,15 @@ export function FileUploader({
   const [uploadSpeed, setUploadSpeed] = useState<number | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  // spaceConfirm holds a file that only fits by eating the reserve the system keeps
+  // for itself. Nothing is streamed until the user accepts that trade-off.
+  const [spaceConfirm, setSpaceConfirm] = useState<{
+    file: File;
+    bytesFree: number;
+    bytesAvail: number;
+  } | null>(null);
+  // spaceNotice warns that the upload will leave little room, and does not block.
+  const [spaceNotice, setSpaceNotice] = useState<string | null>(null);
 
   const [send] = useJsonRpc();
   const rtcDataChannelRef = useRef<RTCDataChannel | null>(null);
@@ -184,6 +208,95 @@ export function FileUploader({
     };
   }
 
+  const startUpload = (file: File, allowLowSpace: boolean) => {
+    setSpaceConfirm(null);
+    setUploadState("uploading");
+
+    const method = media === "sd" ? "startSDStorageFileUpload" : "startStorageFileUpload";
+    send(method, { filename: file.name, size: file.size, allowLowSpace }, resp => {
+      console.log(`${method} response:`, resp);
+      if ("error" in resp) {
+        console.error("Upload error:", resp.error.message);
+        setUploadError(uploadStartErrorMessage(resp.error, $at));
+        setUploadState("idle");
+        console.log("Upload state set to 'idle'");
+        return;
+      }
+
+      const { alreadyUploadedBytes, dataChannel } = resp.result as {
+        alreadyUploadedBytes: number;
+        dataChannel: string;
+      };
+
+      console.log(
+        `Already uploaded bytes: ${alreadyUploadedBytes}, Data channel: ${dataChannel}`,
+      );
+
+      if (isOnDevice) {
+        handleHttpUpload(file, alreadyUploadedBytes, dataChannel);
+      } else {
+        handleWebRTCUpload(file, alreadyUploadedBytes, dataChannel);
+      }
+    });
+  };
+
+  // The device is the only side that knows what is left on the target medium, and
+  // it reports the eMMC share folder and the SD card separately. Three answers are
+  // possible: it fits with room to spare, it fits but leaves the medium nearly
+  // full, or it only fits by eating the reserve the system keeps for its own files.
+  // The last one needs an explicit go-ahead, because a full medium costs the device
+  // its config and its OTA room.
+  const ensureFreeSpace = (file: File) => {
+    // A resumed upload already holds part of the medium, so the bytes still to be
+    // sent are unknown on this side. The device checks the remainder itself.
+    if (incompleteFileName) {
+      startUpload(file, false);
+      return;
+    }
+
+    const spaceMethod = media === "sd" ? "getSDStorageSpace" : "getStorageSpace";
+    send(spaceMethod, {}, resp => {
+      if ("error" in resp) {
+        // Without a free space reading, let the device decide.
+        startUpload(file, false);
+        return;
+      }
+
+      const { bytesFree, bytesAvail } = resp.result as {
+        bytesFree: number;
+        bytesAvail?: number;
+      };
+      // An older device reports no bytesAvail; the reserve is then the only limit
+      // it is willing to relax, so treat the free figure as the absolute ceiling.
+      const absoluteFree = typeof bytesAvail === "number" ? bytesAvail : bytesFree;
+
+      if (file.size > absoluteFree) {
+        setUploadError(
+          $at("Not enough free space: the file needs {{size}}, {{free}} available")
+            .replace("{{size}}", formatters.bytes(file.size))
+            .replace("{{free}}", formatters.bytes(absoluteFree)),
+        );
+        setUploadState("idle");
+        return;
+      }
+
+      if (file.size > bytesFree) {
+        setUploadState("idle");
+        setSpaceConfirm({ file, bytesFree, bytesAvail: absoluteFree });
+        return;
+      }
+
+      if (file.size > bytesFree * 0.8) {
+        setSpaceNotice(
+          $at("This upload will leave only {{free}} on the device")
+            .replace("{{free}}", formatters.bytes(bytesFree - file.size)),
+        );
+      }
+
+      startUpload(file, false);
+    });
+  };
+
   async function handleHttpUpload(
     file: File,
     alreadyUploadedBytes: number,
@@ -238,15 +351,20 @@ export function FileUploader({
            onBack()
         }, 1000)
       } else {
-        console.error("Upload error:", xhr.statusText);
-        setUploadError(xhr.statusText);
+        const message = parseUploadErrorMessage(xhr, xhr.statusText);
+        console.error("Upload error:", xhr.status, message);
+        setUploadError(message);
         setUploadState("idle");
       }
     };
 
     xhr.onerror = () => {
+      // A reset in the middle of the body means the device dropped the request:
+      // it refuses an upload that does not fit on the medium it writes to.
       console.error("XHR error:", xhr.statusText);
-      setUploadError(xhr.statusText);
+      setUploadError(
+        $at("Upload connection lost. Check the free space on the device and retry."),
+      );
       setUploadState("idle");
     };
     
@@ -276,6 +394,7 @@ export function FileUploader({
     setUploadSpeed(null);
     setUploadedFileName(null);
     setUploadedFileSize(null);
+    setSpaceNotice(null);
     onBack();
   };
 
@@ -284,6 +403,8 @@ export function FileUploader({
     if (file) {
       // Reset the upload error when a new file is selected
       setUploadError(null);
+      setSpaceConfirm(null);
+      setSpaceNotice(null);
 
       if (
         incompleteFileName &&
@@ -308,63 +429,8 @@ export function FileUploader({
       console.log(`File selected: ${file.name}, size: ${file.size} bytes`);
       setUploadedFileName(file.name);
       setUploadedFileSize(file.size);
-      setUploadState("uploading");
-      console.log("Upload state set to 'uploading'");
 
-      if ( media === "sd" ) {
-        send("startSDStorageFileUpload", { filename: file.name, size: file.size }, resp => {
-          console.log("startSDStorageFileUpload response:", resp);
-          if ("error" in resp) {
-            console.error("Upload error:", resp.error.message);
-            setUploadError(resp.error.data || resp.error.message);
-            setUploadState("idle");
-            console.log("Upload state set to 'idle'");
-            return;
-          }
-
-          const { alreadyUploadedBytes, dataChannel } = resp.result as {
-            alreadyUploadedBytes: number;
-            dataChannel: string;
-          };
-
-          console.log(
-            `Already uploaded bytes: ${alreadyUploadedBytes}, Data channel: ${dataChannel}`,
-          );
-
-          if (isOnDevice) {
-            handleHttpUpload(file, alreadyUploadedBytes, dataChannel);
-          } else {
-            handleWebRTCUpload(file, alreadyUploadedBytes, dataChannel);
-          }
-        });
-      }
-      else {
-        send("startStorageFileUpload", { filename: file.name, size: file.size }, resp => {
-          console.log("startStorageFileUpload response:", resp);
-          if ("error" in resp) {
-            console.error("Upload error:", resp.error.message);
-            setUploadError(resp.error.data || resp.error.message);
-            setUploadState("idle");
-            console.log("Upload state set to 'idle'");
-            return;
-          }
-
-          const { alreadyUploadedBytes, dataChannel } = resp.result as {
-            alreadyUploadedBytes: number;
-            dataChannel: string;
-          };
-
-          console.log(
-            `Already uploaded bytes: ${alreadyUploadedBytes}, Data channel: ${dataChannel}`,
-          );
-
-          if (isOnDevice) {
-            handleHttpUpload(file, alreadyUploadedBytes, dataChannel);
-          } else {
-            handleWebRTCUpload(file, alreadyUploadedBytes, dataChannel);
-          }
-        });        
-      }
+      ensureFreeSpace(file);
     }
     // Clear the input value to allow selecting the same file again if needed
     event.target.value = "";
@@ -510,6 +576,43 @@ export function FileUploader({
           />
           {fileError && (
             <p className="mt-2 text-sm text-red-600 dark:text-red-400">{fileError}</p>
+          )}
+          {spaceNotice && (
+            <div
+              className="mt-2 animate-fadeIn rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-800 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200"
+              style={{ animationDuration: "0.7s" }}
+            >
+              {$at(
+                "{{message}}. The device may not have room left for its own files.",
+              ).replace("{{message}}", spaceNotice)}
+            </div>
+          )}
+          {spaceConfirm && (
+            <div
+              className="mt-2 animate-fadeIn space-y-2 rounded-md border border-red-300 bg-red-50 px-3 py-2 dark:border-red-800 dark:bg-red-950"
+              style={{ animationDuration: "0.7s" }}
+            >
+              <p className="text-sm text-red-700 dark:text-red-300">
+                {$at(
+                  "Not enough free space without using the {{reserve}} the system keeps: the file needs {{size}}, {{free}} available. Uploading anyway may leave the device without room for its own files.",
+                )
+                  .replace("{{reserve}}", formatters.bytes(spaceConfirm.bytesAvail - spaceConfirm.bytesFree))
+                  .replace("{{size}}", formatters.bytes(spaceConfirm.file.size))
+                  .replace("{{free}}", formatters.bytes(spaceConfirm.bytesFree))}
+              </p>
+              <div className="flex gap-2">
+                <AntdButton
+                  danger
+                  size="small"
+                  onClick={() => startUpload(spaceConfirm.file, true)}
+                >
+                  {$at("Upload anyway")}
+                </AntdButton>
+                <AntdButton size="small" onClick={() => setSpaceConfirm(null)}>
+                  {$at("Cancel")}
+                </AntdButton>
+              </div>
+            </div>
           )}
         </div>
 

@@ -165,6 +165,15 @@ export const FileManager: React.FC<StorageFilePageProps> = ({
     syncStorage();
   }, [syncStorage]);
 
+  // The resume banner and the picker are pinned to one .incomplete file. Once the
+  // list no longer holds it (deleted, or the folder reloaded without it) the pin
+  // has to go too, otherwise every other file is rejected as the wrong one.
+  useEffect(() => {
+    if (!uploadFile) return;
+    if (onStorageFiles.some(file => file.name === uploadFile)) return;
+    setUploadFile(null);
+  }, [onStorageFiles, uploadFile]);
+
   const handleDeleteFile = useCallback((file: StorageFile) => {
     send(deleteFileMethod, { filename: file.name }, res => {
       if ("error" in res) {
