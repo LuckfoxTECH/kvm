@@ -25,6 +25,8 @@ import Clipboard from "@/layout/components_side/Clipboard/Clipboard";
 import SettingsModal from "@/layout/components_setting";
 import  { MacroMoreList } from "@/layout/components_side/Macros/MacroTopBar";
 import { useMacrosSideTitleState , useHidStore, useMouseStore, useSettingsStore, useUiStore } from "@/hooks/stores";
+import { useChangeInputMode } from "@/layout/components_bottom/usbepmode/useUsbEpModeData";
+import { useUsbDeviceConfigStore } from "@/hooks/usbDeviceConfig";
 import MobileTerminal from "@/layout/components_bottom/terminal/index.mobile";
 import { dark_bg_desktop, dark_bg_style_fun } from "@/layout/theme_color";
 import PowerControl from "@/layout/components_side/Power";
@@ -86,7 +88,8 @@ export default function MobileDesktop({ isFullscreen }: { isFullscreen?: number 
   const overlays = useVideoOverlays(videoStream, pointerLock, videoEffects);
 
   const forceHttp = useSettingsStore(state => state.forceHttp);
-  const setMouseMode = useSettingsStore(state => state.setMouseMode);
+  const changeInputMode = useChangeInputMode();
+  const changingUsbConfig = useUsbDeviceConfigStore(state => state.loading);
   const mouseX = useMouseStore(state => state.mouseX);
   const mouseY = useMouseStore(state => state.mouseY);
   const allowTapToOpenVirtualKeyboard = useHidStore(state => state.allowTapToOpenVirtualKeyboard);
@@ -236,7 +239,7 @@ export default function MobileDesktop({ isFullscreen }: { isFullscreen?: number 
         drawerRender={() => (<SettingsVideoSide/>)}
       />
       <EnhancedDrawer
-        title={$at("Connection Stats")}
+        title={$at("Stats")}
         targetView={"connection-stats"}
         placement={"bottom"}
         drawerRender={() => (<ConnectionStatsSidebar/>)}
@@ -310,7 +313,7 @@ export default function MobileDesktop({ isFullscreen }: { isFullscreen?: number 
                     <VirtualMouseOverlay
                       isDark={isDark}
                       toolsHidden={mobileToolsHidden}
-                      disabled={isReinitializingGadget}
+                        disabled={isReinitializingGadget || changingUsbConfig}
                       isTouchGestureEnabled={isTouchGestureEnabled}
                       onToggleTouchGesture={() => setIsTouchGestureEnabled(!isTouchGestureEnabled)}
                       onResetView={() => touchZoom.resetTransform()}
@@ -319,7 +322,7 @@ export default function MobileDesktop({ isFullscreen }: { isFullscreen?: number 
                       onPressButtons={mask => updateButtons(mask, true)}
                       onReleaseButtons={mask => updateButtons(mask, false)}
                       mouseToolsAllowed={mouseMode === "relative"}
-                      onSetMouseMode={setMouseMode}
+                      onSetMouseMode={changeInputMode}
                       onRelativeMove={moveVirtualRelative}
                       onMoveAbsolute={usesAbsolutePosition(mouseMode) ? moveVirtualAbsolute : undefined}
                       onWheel={delta => mouseEvents.sendWheelReport(delta, 0)}

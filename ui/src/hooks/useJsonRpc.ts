@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useRef } from "react";
 
 import { useRTCStore, useSettingsStore } from "@/hooks/stores";
 
@@ -66,12 +66,16 @@ export function resetHttpSessionId() {
 }
 
 export function useJsonRpc(onRequest?: (payload: JsonRpcRequest) => void) {
+  const onRequestRef = useRef(onRequest);
+  onRequestRef.current = onRequest;
   const rpcDataChannel = useRTCStore(state => state.rpcDataChannel);
   const forceHttp = useSettingsStore(state => state.forceHttp);
 
   const send = useCallback(
     (method: string, params: unknown, callback?: (resp: JsonRpcResponse) => void) => {
-      if (forceHttp) {
+      // Developer unlocks must use the current cookie, not the identity captured
+      // by a WebRTC connection before a password rotation.
+      if (forceHttp || method === "setDevModeState") {
         if (httpSessionInvalidated) {
           requestCounter++;
           const payloadId = requestCounter;
@@ -104,7 +108,7 @@ export function useJsonRpc(onRequest?: (payload: JsonRpcRequest) => void) {
               window.location.href = currentUrl.toString();
               return;
             }
-            if (onRequest) onRequest(event);
+            onRequestRef.current?.(event);
           };
 
           if (data && typeof data === "object" && ("response" in data || "event" in data)) {
@@ -136,7 +140,14 @@ export function useJsonRpc(onRequest?: (payload: JsonRpcRequest) => void) {
         return;
       }
 
-      if (rpcDataChannel?.readyState !== "open") return;
+      if (rpcDataChannel?.readyState !== "open") {
+        callback?.({
+          jsonrpc: "2.0",
+          error: { code: -32000, message: "RPC data channel is not open" },
+          id: ++requestCounter,
+        });
+        return;
+      }
       requestCounter++;
       const payload = { jsonrpc: "2.0", method, params, id: requestCounter };
       // Store the callback if it exists
@@ -144,7 +155,7 @@ export function useJsonRpc(onRequest?: (payload: JsonRpcRequest) => void) {
 
       rpcDataChannel.send(JSON.stringify(payload));
     },
-    [rpcDataChannel, forceHttp, onRequest],
+    [rpcDataChannel, forceHttp],
   );
 
   const sendNotification = useCallback(
@@ -186,7 +197,7 @@ export function useJsonRpc(onRequest?: (payload: JsonRpcRequest) => void) {
           window.location.href = currentUrl.toString();
           return;
         }
-        if (onRequest) onRequest(payload as JsonRpcRequest);
+        onRequestRef.current?.(payload as JsonRpcRequest);
         return;
       }
 
@@ -205,7 +216,7 @@ export function useJsonRpc(onRequest?: (payload: JsonRpcRequest) => void) {
     return () => {
       rpcDataChannel.removeEventListener("message", messageHandler);
     };
-  }, [rpcDataChannel, onRequest]);
+  }, [rpcDataChannel]);
 
   return [send, sendNotification] as const;
 }

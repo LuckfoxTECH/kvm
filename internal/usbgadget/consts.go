@@ -9,6 +9,7 @@ const (
 	USBStateDefault     = "default"
 	USBStateNotAttached = "not attached"
 	USBStateUnknown     = "unknown"
+	USBStateSuspended   = "suspended"
 )
 
 const (

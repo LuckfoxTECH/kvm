@@ -27,6 +27,7 @@ import NetBootIcon from "@/assets/netboot-icon.svg";
 import Fieldset from "@components/Fieldset";
 import { DEVICE_API } from "@/ui.config";
 import { UploadDialog } from "@components/FileManager/UploadDialog";
+import { uploadStartErrorMessage } from "./uploadErrorMessage";
 import { SettingsItem } from "@components/Settings/SettingsView";
 
 import { useJsonRpc } from "../../hooks/useJsonRpc";
@@ -1750,11 +1751,14 @@ console.log("incompleteFileName",incompleteFileName)
       console.log("Upload state set to 'uploading'");
 
       if ( media === "sd" ) {
-        send("startSDStorageFileUpload", { filename: file.name, size: file.size }, resp => {
+        send(
+          "startSDStorageFileUpload",
+          { filename: file.name, size: file.size, allowLowSpace: false },
+          resp => {
           console.log("startSDStorageFileUpload response:", resp);
           if ("error" in resp) {
             console.error("Upload error:", resp.error.message);
-            setUploadError(resp.error.data || resp.error.message);
+            setUploadError(uploadStartErrorMessage(resp.error, $at));
             setUploadState("idle");
             console.log("Upload state set to 'idle'");
             return;
@@ -1777,11 +1781,14 @@ console.log("incompleteFileName",incompleteFileName)
         });
       }
       else {
-        send("startStorageFileUpload", { filename: file.name, size: file.size }, resp => {
+        send(
+          "startStorageFileUpload",
+          { filename: file.name, size: file.size, allowLowSpace: false },
+          resp => {
           console.log("startStorageFileUpload response:", resp);
           if ("error" in resp) {
             console.error("Upload error:", resp.error.message);
-            setUploadError(resp.error.data || resp.error.message);
+            setUploadError(uploadStartErrorMessage(resp.error, $at));
             setUploadState("idle");
             console.log("Upload state set to 'idle'");
             return;

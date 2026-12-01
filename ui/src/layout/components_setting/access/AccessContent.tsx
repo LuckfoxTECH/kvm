@@ -16,6 +16,23 @@ import { DEVICE_API } from "@/ui.config";
 import { useJsonRpc } from "@/hooks/useJsonRpc";
 import { isOnDevice } from "@/main";
 import { TextAreaWithLabel } from "@components/TextArea";
+import { ConfigTemplateField } from "./ConfigTemplateField";
+import tailscaleLogo from "@assets/logos/tailscale.png";
+import zerotierLogo from "@assets/logos/zerotier.png";
+import netbirdLogo from "@assets/logos/netbird.png";
+import wireguardLogo from "@assets/logos/wireguard.png";
+import easytierLogo from "@assets/logos/easytier.png";
+import vntLogo from "@assets/logos/vnt.png";
+import frpLogo from "@assets/logos/frp.png";
+import npsLogo from "@assets/logos/nps.png";
+import cloudflareLogo from "@assets/logos/cloudflare.png";
+import {
+  EASYTIER_TOML_TEMPLATE,
+  FRPC_TOML_TEMPLATE,
+  VNT2_TOML_TEMPLATE,
+  VNT_INI_TEMPLATE,
+  WIREGUARD_CONF_TEMPLATE,
+} from "./configTemplates";
 import { LocalDevice } from "@/layout/index.pc";
 import { SettingsItem } from "@components/Settings/SettingsView";
 import { useVpnStore, useLocalAuthModalStore } from "@/hooks/stores";
@@ -43,14 +60,20 @@ export interface FrpcResponse {
   running: boolean;
 }
 
+export interface NpcResponse {
+  running: boolean;
+}
+
 export interface EasyTierRunningResponse {
   running: boolean;
 }
 
 export interface EasyTierResponse {
+  config_mode: string;
   name: string;
   secret: string;
   node: string;
+  config_file: string;
 }
 
 export interface VntRunningResponse {
@@ -66,6 +89,18 @@ export interface VntResponse {
   config_file: string;
   model?: string;
   password?: string;
+}
+
+export interface Vnt2Response {
+  config_mode: string; // "params" | "file" | "sub"
+  network_code: string;
+  device_id: string;
+  name: string;
+  server_addr: string;
+  config_file: string;
+  sub_link: string;
+  password?: string;
+  ctrl_port?: number | null;
 }
 
 export interface CloudflaredRunningResponse {
@@ -85,6 +120,14 @@ export interface NetbirdStatusResponse {
   statusOutput?: string;
 }
 
+// netbirdio's hosted management service. The daemon expects the gRPC port to be
+// spelled out, so Cloud mode always sends this exact value.
+const NETBIRD_CLOUD_MANAGEMENT_URL = "https://api.netbird.io:443";
+
+// Cloud pins the URL above; selfhosted reveals the input field so the user can
+// point the client at their own management server.
+type NetbirdServerMode = "cloud" | "selfhosted";
+
 export interface VpnAutoStartStatusResponse {
   tool: string;
   status: string;
@@ -92,7 +135,7 @@ export interface VpnAutoStartStatusResponse {
   maxRetries: number;
   lastError: string;
 }
-type ManagedVpnTool = "frpc" | "easytier" | "vnt" | "cloudflared" | "netbird";
+type ManagedVpnTool = "frpc" | "npc" | "easytier" | "vnt" | "vnt2" | "cloudflared" | "netbird";
 
 export interface VpnToolSystemInfo {
   goos: string;
@@ -162,8 +205,9 @@ const loader = async () => {
 
 export default function SettingsAccessIndex() {
   const [openDialog, setOpenDialog] = useState(false);
+  const hasRecoveryCodes = useLocalAuthModalStore(state => state.recoveryCodes.length > 0);
   
-  if (openDialog) {
+  if (openDialog || hasRecoveryCodes) {
     return <Dialog onClose={() => setOpenDialog(false)} />;
   }
 
@@ -213,19 +257,28 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
   const [showFrpcLogModal, setShowFrpcLogModal] = useState(false);
   const [frpcRunningStatus, setFrpcRunningStatus] = useState<FrpcResponse>({ running: false });
   
+  const [npcArgs, setNpcArgs] = useState<string>("");
+  const [npcLog, setNpcLog] = useState<string>("");
+  const [showNpcLogModal, setShowNpcLogModal] = useState(false);
+  const [npcRunningStatus, setNpcRunningStatus] = useState<NpcResponse>({ running: false });
+
   const [tempEasyTierNetworkName, setTempEasyTierNetworkName] = useState("");
   const [tempEasyTierNetworkSecret, setTempEasyTierNetworkSecret] = useState("");
   const [tempEasyTierNetworkNodeMode, setTempEasyTierNetworkNodeMode] = useState("default");
   const [tempEasyTierNetworkNode, setTempEasyTierNetworkNode] = useState("tcp://public.easytier.cn:11010");
+  const [tempEasyTierConfigMode, setTempEasyTierConfigMode] = useState("params"); // "params" | "file"
+  const [easyTierConfigFileContent, setEasyTierConfigFileContent] = useState("");
   const [easyTierRunningStatus, setEasyTierRunningStatus] = useState<EasyTierRunningResponse>({ running: false });
   const [showEasyTierLogModal, setShowEasyTierLogModal] = useState(false);
   const [showEasyTierNodeInfoModal, setShowEasyTierNodeInfoModal] = useState(false);
   const [easyTierLog, setEasyTierLog] = useState<string>("");
   const [easyTierNodeInfo, setEasyTierNodeInfo] = useState<string>("");
   const [easyTierConfig, setEasyTierConfig] = useState<EasyTierResponse>({
+    config_mode: "params",
     name: "",
     secret: "",
     node: "",
+    config_file: "",
   });
   
   const [wireguardConfigFileContent, setWireguardConfigFileContent] = useState<string>("");
@@ -259,6 +312,33 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
   const [tempVntModel, setTempVntModel] = useState("aes_gcm");
   const [tempVntPassword, setTempVntPassword] = useState("");
 
+  // Vnt2 (VNT 2.x) is a separate tool from vnt (v1): its own config, log and RPC.
+  const [vnt2ConfigMode, setVnt2ConfigMode] = useState("params"); // "params" | "file" | "sub"
+  const [tempVnt2NetworkCode, setTempVnt2NetworkCode] = useState("");
+  const [tempVnt2DeviceId, setTempVnt2DeviceId] = useState("");
+  const [tempVnt2Name, setTempVnt2Name] = useState("");
+  const [tempVnt2ServerAddr, setTempVnt2ServerAddr] = useState("");
+  const [tempVnt2SubLink, setTempVnt2SubLink] = useState("");
+  const [tempVnt2Password, setTempVnt2Password] = useState("");
+  const [vnt2CtrlPort, setVnt2CtrlPort] = useState("29871");
+  const [vnt2ConfigFileContent, setVnt2ConfigFileContent] = useState("");
+  const [vnt2RunningStatus, setVnt2RunningStatus] = useState<VntRunningResponse>({ running: false });
+  const [showVnt2LogModal, setShowVnt2LogModal] = useState(false);
+  const [showVnt2InfoModal, setShowVnt2InfoModal] = useState(false);
+  const [vnt2Log, setVnt2Log] = useState<string>("");
+  const [vnt2Info, setVnt2Info] = useState<string>("");
+  const [vnt2Config, setVnt2Config] = useState<Vnt2Response>({
+    config_mode: "params",
+    network_code: "",
+    device_id: "",
+    name: "",
+    server_addr: "",
+    config_file: "",
+    sub_link: "",
+    password: "",
+    ctrl_port: null,
+  });
+
   // Cloudflare Tunnel
   const [cloudflaredRunningStatus, setCloudflaredRunningStatus] = useState<CloudflaredRunningResponse>({ running: false });
   const [cloudflaredToken, setCloudflaredToken] = useState("");
@@ -268,6 +348,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 	// Netbird
 	const [netbirdStatus, setNetbirdStatus] = useState<NetbirdStatusResponse>({ running: false, connected: false, state: "down", ip: "", fqdn: "", ssoLoginUrl: "", version: "", managementUrl: "" });
 	const [netbirdManagementUrl, setNetbirdManagementUrl] = useState("");
+	const [netbirdServerMode, setNetbirdServerMode] = useState<NetbirdServerMode>("cloud");
 	const [showNetbirdStatusModal, setShowNetbirdStatusModal] = useState(false);
 	const [netbirdStatusText, setNetbirdStatusText] = useState<string>("");
 	const [netbirdPolling, setNetbirdPolling] = useState(false);
@@ -283,6 +364,11 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 
   const [vpnToolSystemInfo, setVpnToolSystemInfo] = useState<VpnToolSystemInfo | null>(null);
   const [vpnToolStatusMap, setVpnToolStatusMap] = useState<Record<string, VpnToolStatus>>({});
+  // Tools whose status query is in flight. Devices answer it by probing the tool
+  // binary, so the first response can take a while and must not read as "absent".
+  const [vpnToolStatusLoadingMap, setVpnToolStatusLoadingMap] = useState<
+    Record<string, boolean>
+  >({});
   const [vpnToolReleasesMap, setVpnToolReleasesMap] = useState<Record<string, VpnToolRelease[]>>({});
   const [vpnToolSelectedVersionMap, setVpnToolSelectedVersionMap] = useState<Record<string, string>>({});
   const [vpnToolSelectedAssetMap, setVpnToolSelectedAssetMap] = useState<Record<string, string>>({});
@@ -290,8 +376,10 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
   const [vpnToolInstallTaskMap, setVpnToolInstallTaskMap] = useState<Record<string, VpnToolInstallTask>>({});
   const [vpnToolInstallPanelOpenMap, setVpnToolInstallPanelOpenMap] = useState<Record<string, boolean>>({
     frpc: false,
+    npc: false,
     easytier: false,
     vnt: false,
+		vnt2: false,
 		cloudflared: false,
 		netbird: false,
 	});
@@ -454,9 +542,18 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 				setNetbirdStatusLoading(false);
 			}
 			setNetbirdActionLoading(false);
-			// Load saved management URL from config
-			if (result.managementUrl && !netbirdManagementUrlRef.current) {
-				setNetbirdManagementUrl(result.managementUrl);
+			// The saved URL decides which mode the panel opens in: Cloud is the default,
+			// anything else is a self-hosted server the user typed in earlier.
+			if (result.managementUrl) {
+				const savedUrl = result.managementUrl.trim();
+				if (savedUrl === NETBIRD_CLOUD_MANAGEMENT_URL) {
+					setNetbirdServerMode("cloud");
+				} else {
+					setNetbirdServerMode("selfhosted");
+					if (!netbirdManagementUrlRef.current) {
+						setNetbirdManagementUrl(savedUrl);
+					}
+				}
 			}
 		});
 	}, [send, netbirdPolling, netbirdStarting]);
@@ -500,7 +597,10 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 	}, [getNetbirdStatus, send]);
 
 	const handleNetbirdUp = useCallback(() => {
-		if (!netbirdManagementUrl) {
+		// Cloud mode ignores the input field, self-hosted mode needs it filled in.
+		const managementUrl =
+			netbirdServerMode === "cloud" ? NETBIRD_CLOUD_MANAGEMENT_URL : netbirdManagementUrl.trim();
+		if (!managementUrl) {
 			notifications.error("Please enter management URL");
 			return;
 		}
@@ -509,7 +609,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 		setNetbirdAutoStartPending(false);
 		setNetbirdStatus(prev => ({ ...prev, running: true, connected: false, state: "disconnected", ip: "", fqdn: "", ssoLoginUrl: "" }));
 		setNetbirdPolling(true);
-		send("netbirdUp", { managementUrl: netbirdManagementUrl }, resp => {
+		send("netbirdUp", { managementUrl }, resp => {
 			if ("error" in resp) {
 				notifications.error(`Failed to connect Netbird: ${resp.error.data || "Unknown error"}`);
 				setNetbirdPolling(false);
@@ -517,7 +617,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 			}
 			// netbirdUp is now non-blocking, start polling for SSO URL
 		});
-	}, [send, netbirdManagementUrl]);
+	}, [send, netbirdManagementUrl, netbirdServerMode]);
 
 	const handleNetbirdDown = useCallback(() => {
 		netbirdAutoStartSuppressedRef.current = true;
@@ -549,11 +649,8 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 	}, [send]);
 
 	useEffect(() => {
-		getNetbirdStatus();
-	}, [getNetbirdStatus]);
-
-	useEffect(() => {
 		if (activeTab !== "netbird") return;
+		getNetbirdStatus();
 		const timer = setInterval(() => {
 			getNetbirdStatus(true);
 		}, 5000);
@@ -631,7 +728,55 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 		};
 	}, [getNetbirdStatus, netbirdPolling, send]);
 
-	const managedTools: ManagedVpnTool[] = ["frpc", "easytier", "vnt", "cloudflared", "netbird"];
+	// Cloud / self-hosted switch for the management server. Cloud pins the official
+	// endpoint; self-hosted reveals the URL input that used to be always visible.
+	const renderNetbirdManagementServer = (editable: boolean) => {
+		const modes: { key: NetbirdServerMode; label: string }[] = [
+			{ key: "cloud", label: $at("Cloud") },
+			{ key: "selfhosted", label: $at("Self-hosted") },
+		];
+		return (
+			<div className="space-y-2">
+				<SettingsItem
+					title={$at("Management Server")}
+					description={$at("Connect to NetBird Cloud or your own self-hosted management server.")}
+				>
+					<div className="inline-flex shrink-0 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
+						{modes.map(mode => {
+							const selected = netbirdServerMode === mode.key;
+							return (
+								<button
+									key={mode.key}
+									type="button"
+									disabled={!editable}
+									onClick={() => setNetbirdServerMode(mode.key)}
+									className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+										selected
+											? "bg-[rgba(22,152,217,1)] text-white dark:bg-[rgba(45,106,229,1)]"
+											: "text-slate-600 dark:text-slate-400"
+									} ${editable ? "" : "cursor-not-allowed opacity-60"}`}
+								>
+									{mode.label}
+								</button>
+							);
+						})}
+					</div>
+				</SettingsItem>
+				{netbirdServerMode === "selfhosted" && (
+					<InputFieldWithLabel
+						size="SM"
+						label={$at("Management URL")}
+						value={netbirdManagementUrl}
+						onChange={e => setNetbirdManagementUrl(e.target.value)}
+						disabled={!editable}
+						placeholder={$at("Enter management URL")}
+					/>
+				)}
+			</div>
+		);
+	};
+
+	const managedTools: ManagedVpnTool[] = ["frpc", "npc", "easytier", "vnt", "vnt2", "cloudflared", "netbird"];
 
   const getVpnToolSystemInfo = useCallback(() => {
     send("getVpnToolSystemInfo", {}, resp => {
@@ -644,7 +789,9 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
   }, [send]);
 
   const getVpnToolStatus = useCallback((tool: ManagedVpnTool) => {
+    setVpnToolStatusLoadingMap(prev => ({ ...prev, [tool]: true }));
     send("getVpnToolStatus", { tool }, resp => {
+      setVpnToolStatusLoadingMap(prev => ({ ...prev, [tool]: false }));
       if ("error" in resp) {
         notifications.error(`Failed to get ${tool} status: ${resp.error.data || "Unknown error"}`);
         return;
@@ -744,42 +891,47 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
     });
   }, [send, refreshVpnToolManager]);
 
+  // Opening this panel used to probe every managed tool: one `--version` fork per
+  // tool, which spiked CPU to 100% and starved the audio pipeline. Only the
+  // active tab is probed now; the rest of the snapshot is cheap (memory + stat).
   useEffect(() => {
-    getCloudflaredStatus();
-  }, [getCloudflaredStatus]);
-
-  useEffect(() => {
-    getVpnToolSystemInfo();
     managedTools.forEach(tool => {
-      refreshVpnToolManager(tool, false);
       getVpnToolInstallTask(tool);
     });
-  }, [getVpnToolSystemInfo, refreshVpnToolManager, getVpnToolInstallTask]);
+  }, [getVpnToolInstallTask]);
 
+  // Poll install tasks only while one is actually running. Polling every tool
+  // each second re-rendered this whole panel and pinned the CPU.
+  const runningVpnToolInstalls = managedTools.filter(tool => vpnToolInstallTaskMap[tool]?.running);
+  const runningVpnToolInstallKey = runningVpnToolInstalls.join(",");
   useEffect(() => {
+    if (!runningVpnToolInstallKey) return;
+    const tools = runningVpnToolInstallKey.split(",") as ManagedVpnTool[];
     const timer = setInterval(() => {
-      managedTools.forEach(tool => {
-        getVpnToolInstallTask(tool);
-      });
+      tools.forEach(tool => getVpnToolInstallTask(tool));
     }, 1000);
     return () => clearInterval(timer);
-  }, [getVpnToolInstallTask]);
+  }, [runningVpnToolInstallKey, getVpnToolInstallTask]);
 
   useEffect(() => {
     const tabToolMap: Partial<Record<string, ManagedVpnTool>> = {
       frp: "frpc",
+      nps: "npc",
       easytier: "easytier",
       vnt: "vnt",
+      vnt2: "vnt2",
       cloudflared: "cloudflared",
+      netbird: "netbird",
     };
     const tool = tabToolMap[activeTab];
     if (tool) {
+      getVpnToolSystemInfo();
       refreshVpnToolManager(tool, false);
     }
     if (activeTab === "cloudflared") {
       getCloudflaredStatus();
     }
-  }, [activeTab, refreshVpnToolManager, getCloudflaredStatus]);
+  }, [activeTab, refreshVpnToolManager, getCloudflaredStatus, getVpnToolSystemInfo]);
 
   // Handle TLS mode change
   const handleTlsModeChange = (value: string) => {
@@ -1102,17 +1254,100 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
     getFrpcToml();
   }, [getFrpcStatus, getFrpcToml]);
 
+  const handleStartNpc = useCallback(() => {
+    send("startNpc", { npcArgs }, resp => {
+      if ("error" in resp) {
+        notifications.error(
+          `Failed to start npc: ${resp.error.data || "Unknown error"}`,
+        );
+        setNpcRunningStatus({ running: false });
+        return;
+      }
+      notifications.success("npc started");
+      setNpcRunningStatus({ running: true });
+    });
+  }, [send, npcArgs]);
+
+  const handleStopNpc = useCallback(() => {
+    send("stopNpc", {}, resp => {
+      if ("error" in resp) {
+        notifications.error(
+          `Failed to stop npc: ${resp.error.data || "Unknown error"}`,
+        );
+        return;
+      }
+      notifications.success("npc stopped");
+      setNpcRunningStatus({ running: false });
+    });
+  }, [send]);
+
+  const handleGetNpcLog = useCallback(() => {
+    send("getNpcLog", {}, resp => {
+      if ("error" in resp) {
+        notifications.error(
+          `Failed to get npc log: ${resp.error.data || "Unknown error"}`,
+        );
+        setNpcLog("");
+        return;
+      }
+      setNpcLog(resp.result as string);
+      setShowNpcLogModal(true);
+    });
+  }, [send]);
+
+  const getNpcArgs = useCallback(() => {
+    send("getNpcArgs", {}, resp => {
+      if ("error" in resp) {
+        notifications.error(
+          `Failed to get npc arguments: ${resp.error.data || "Unknown error"}`,
+        );
+        setNpcArgs("");
+        return;
+      }
+      setNpcArgs(resp.result as string);
+    });
+  }, [send]);
+
+  const getNpcStatus = useCallback(() => {
+    send("getNpcStatus", {}, resp => {
+      if ("error" in resp) {
+        notifications.error(
+          `Failed to get npc status: ${resp.error.data || "Unknown error"}`,
+        );
+        return;
+      }
+      setNpcRunningStatus(resp.result as NpcResponse);
+    });
+  }, [send]);
+
+  useEffect(() => {
+    getNpcStatus();
+    getNpcArgs();
+  }, [getNpcStatus, getNpcArgs]);
+
   const handleStartEasyTier = useCallback(() => {
-    if (!tempEasyTierNetworkName || !tempEasyTierNetworkSecret || !tempEasyTierNetworkNode) {
-      notifications.error("Please enter EasyTier network name, secret and node");
+    if (tempEasyTierConfigMode === "file") {
+      if (!easyTierConfigFileContent.trim()) {
+        notifications.error("Please enter the EasyTier configuration file content");
+        return;
+      }
+    } else if (!tempEasyTierNetworkName.trim()) {
+      // Only the network name is mandatory in params mode, easytier picks the
+      // rest (dhcp address, secret-less network, no explicit peer) itself.
+      notifications.error("Please enter EasyTier network name");
       return;
     }
-    setEasyTierConfig({
-      name: tempEasyTierNetworkName,
-      secret: tempEasyTierNetworkSecret,
-      node: tempEasyTierNetworkNode,
-    });
-    send("startEasyTier", { name: tempEasyTierNetworkName, secret: tempEasyTierNetworkSecret, node: tempEasyTierNetworkNode }, resp => {
+
+    const payload = {
+      config_mode: tempEasyTierConfigMode,
+      name: tempEasyTierConfigMode === "params" ? tempEasyTierNetworkName : "",
+      secret: tempEasyTierConfigMode === "params" ? tempEasyTierNetworkSecret : "",
+      node: tempEasyTierConfigMode === "params" ? tempEasyTierNetworkNode : "",
+      config_file: tempEasyTierConfigMode === "file" ? easyTierConfigFileContent : "",
+    };
+
+    setEasyTierConfig(payload);
+    send("startEasyTier", payload, resp => {
       if ("error" in resp) {
         notifications.error(
           `Failed to start EasyTier: ${resp.error.data || "Unknown error"}`,
@@ -1123,7 +1358,14 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
       notifications.success("EasyTier started");
       setEasyTierRunningStatus({ running: true });
     });
-  }, [send, tempEasyTierNetworkName, tempEasyTierNetworkSecret, tempEasyTierNetworkNode]);
+  }, [
+    send,
+    tempEasyTierConfigMode,
+    tempEasyTierNetworkName,
+    tempEasyTierNetworkSecret,
+    tempEasyTierNetworkNode,
+    easyTierConfigFileContent,
+  ]);
 
   const handleStopEasyTier = useCallback(() => {
     send("stopEasyTier", {}, resp => {
@@ -1176,10 +1418,14 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
       }
       const result = resp.result as EasyTierResponse;
       setEasyTierConfig({
-        name: result.name,
-        secret: result.secret,
-        node: result.node,
+        config_mode: result.config_mode || "params",
+        name: result.name || "",
+        secret: result.secret || "",
+        node: result.node || "",
+        config_file: result.config_file || "",
       });
+      setTempEasyTierConfigMode(result.config_mode || "params");
+      setEasyTierConfigFileContent(result.config_file || "");
     });
   }, [send]);
   
@@ -1471,6 +1717,172 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
     getVntConfigFile();
   }, [getVntStatus, getVntConfig]);
 
+  const handleStartVnt2 = useCallback(() => {
+    const ctrlPort = Number(vnt2CtrlPort);
+    if (!Number.isFinite(ctrlPort) || !Number.isInteger(ctrlPort) || ctrlPort < 0 || ctrlPort > 65535) {
+      notifications.error("Control port must be an integer between 0 and 65535");
+      return;
+    }
+    if (vnt2ConfigMode === "file" && !vnt2ConfigFileContent) {
+      notifications.error("Please enter Vnt2 config file content");
+      return;
+    }
+    if (vnt2ConfigMode === "sub" && !tempVnt2SubLink) {
+      notifications.error("Please enter Vnt2 subscription link");
+      return;
+    }
+    if (vnt2ConfigMode === "params" && !tempVnt2NetworkCode) {
+      notifications.error("Please enter Vnt2 network code");
+      return;
+    }
+
+    // Only the fields owned by the selected mode are sent; the others are cleared
+    // so a stale value from another mode never leaks into the running config.
+    // Device id and name are owned by parameters mode only: in subscription mode
+    // the dashboard-issued link already carries the device identity, and in file
+    // mode the config file does.
+    const ownsIdentity = vnt2ConfigMode === "params";
+    const payload = {
+      config_mode: vnt2ConfigMode,
+      network_code: vnt2ConfigMode === "params" ? tempVnt2NetworkCode : "",
+      device_id: ownsIdentity ? tempVnt2DeviceId : "",
+      name: ownsIdentity ? tempVnt2Name : "",
+      server_addr: vnt2ConfigMode === "params" ? tempVnt2ServerAddr : "",
+      config_file: vnt2ConfigMode === "file" ? vnt2ConfigFileContent : "",
+      password: vnt2ConfigMode === "params" ? tempVnt2Password : "",
+      sub_link: vnt2ConfigMode === "sub" ? tempVnt2SubLink : "",
+      ctrl_port: ctrlPort,
+    };
+
+    send("startVnt2", payload, resp => {
+      if ("error" in resp) {
+        notifications.error(
+          `Failed to start Vnt2: ${resp.error.data || "Unknown error"}`,
+        );
+        setVnt2RunningStatus({ running: false });
+        return;
+      }
+      notifications.success("Vnt2 started");
+      setVnt2RunningStatus({ running: true });
+      setVnt2Config(payload);
+    });
+  }, [
+    send,
+    vnt2ConfigMode,
+    tempVnt2NetworkCode,
+    tempVnt2DeviceId,
+    tempVnt2Name,
+    tempVnt2ServerAddr,
+    tempVnt2SubLink,
+    tempVnt2Password,
+    vnt2ConfigFileContent,
+    vnt2CtrlPort,
+  ]);
+
+  const handleStopVnt2 = useCallback(() => {
+    send("stopVnt2", {}, resp => {
+      if ("error" in resp) {
+        notifications.error(
+          `Failed to stop Vnt2: ${resp.error.data || "Unknown error"}`,
+        );
+        return;
+      }
+      notifications.success("Vnt2 stopped");
+      setVnt2RunningStatus({ running: false });
+    });
+  }, [send]);
+
+  const handleGetVnt2Log = useCallback(() => {
+    send("getVnt2Log", {}, resp => {
+      if ("error" in resp) {
+        notifications.error(
+          `Failed to get Vnt2 log: ${resp.error.data || "Unknown error"}`,
+        );
+        setVnt2Log("");
+        return;
+      }
+      setVnt2Log(resp.result as string);
+      setShowVnt2LogModal(true);
+    });
+  }, [send]);
+
+  const handleGetVnt2Info = useCallback(() => {
+    send("getVnt2Info", {}, resp => {
+      if ("error" in resp) {
+        notifications.error(
+          `Failed to get Vnt2 Info: ${resp.error.data || "Unknown error"}`,
+        );
+        setVnt2Info("");
+        return;
+      }
+      setVnt2Info(resp.result as string);
+      setShowVnt2InfoModal(true);
+    });
+  }, [send]);
+
+  const getVnt2Config = useCallback(() => {
+    send("getVnt2Config", {}, resp => {
+      if ("error" in resp) {
+        notifications.error(
+          `Failed to get Vnt2 config: ${resp.error.data || "Unknown error"}`,
+        );
+        return;
+      }
+      const result = resp.result as Vnt2Response;
+      const mode = result.config_mode || "params";
+      setVnt2Config({
+        config_mode: mode,
+        network_code: result.network_code || "",
+        device_id: result.device_id || "",
+        name: result.name || "",
+        server_addr: result.server_addr || "",
+        config_file: result.config_file || "",
+        sub_link: result.sub_link || "",
+        password: result.password || "",
+        ctrl_port: result.ctrl_port ?? null,
+      });
+      setVnt2ConfigMode(mode);
+      if (result.network_code) setTempVnt2NetworkCode(result.network_code);
+      if (result.device_id) setTempVnt2DeviceId(result.device_id);
+      if (result.name) setTempVnt2Name(result.name);
+      if (result.server_addr) setTempVnt2ServerAddr(result.server_addr);
+      if (result.password) setTempVnt2Password(result.password);
+      if (result.sub_link) setTempVnt2SubLink(result.sub_link);
+      if (result.config_file) setVnt2ConfigFileContent(result.config_file);
+      setVnt2CtrlPort(String(result.ctrl_port ?? 29871));
+    });
+  }, [send]);
+
+  const getVnt2ConfigFile = useCallback(() => {
+    send("getVnt2ConfigFile", {}, resp => {
+      if ("error" in resp) {
+        return;
+      }
+      const result = resp.result as string;
+      if (result) {
+        setVnt2ConfigFileContent(result);
+      }
+    });
+  }, [send]);
+
+  const getVnt2Status = useCallback(() => {
+    send("getVnt2Status", {}, resp => {
+      if ("error" in resp) {
+        notifications.error(
+          `Failed to get Vnt2 status: ${resp.error.data || "Unknown error"}`,
+        );
+        return;
+      }
+      setVnt2RunningStatus(resp.result as VntRunningResponse);
+    });
+  }, [send]);
+
+  useEffect(() => {
+    getVnt2Config();
+    getVnt2Status();
+    getVnt2ConfigFile();
+  }, [getVnt2Status, getVnt2Config, getVnt2ConfigFile]);
+
   const renderVpnToolManager = (tool: ManagedVpnTool, label: string) => {
     const status = vpnToolStatusMap[tool];
     const releases = vpnToolReleasesMap[tool] || [];
@@ -1484,6 +1896,11 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
     const installPanelOpen = vpnToolInstallPanelOpenMap[tool] || false;
     const isInstalled = status?.installed === true;
     const uninstallVersion = status?.current_version || status?.managed_versions?.[0] || "";
+    const statusLoading = vpnToolStatusLoadingMap[tool] === true;
+    // Nothing has been reported yet: the version is still being read off the device,
+    // which is not the same as "not installed".
+    const statusPending = status === undefined;
+    const actionDisabled = busy || installRunning || statusPending;
 
     return (
       <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-700">
@@ -1511,12 +1928,37 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
           </div>
 
           <div className="text-xs text-slate-500 dark:text-slate-400">
-            {$at("Install Status")}: {status?.installed ? $at("Installed") : $at("Not Installed")}
-            {status?.source ? ` (${status.source})` : ""}
+            {$at("Install Status")}:{" "}
+            {statusPending ? (
+              <span className="inline-flex items-center gap-x-1 align-middle">
+                <LoadingSpinner className="h-3 w-3" />
+                <span>{$at("Reading installed version...")}</span>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-x-1 align-middle">
+                <span>
+                  {status?.installed ? $at("Installed") : $at("Not Installed")}
+                  {status?.source ? ` (${status.source})` : ""}
+                </span>
+                {/* A refresh of already known data keeps the old value visible. */}
+                {statusLoading && <LoadingSpinner className="h-3 w-3" />}
+              </span>
+            )}
           </div>
 
           <div className="text-xs text-slate-500 dark:text-slate-400">
-            {$at("Detected Version")}: {status?.detected_version || "-"}
+            {$at("Detected Version")}:{" "}
+            {statusPending ? (
+              <span className="inline-flex items-center gap-x-1 align-middle">
+                <LoadingSpinner className="h-3 w-3" />
+                <span>{$at("Reading installed version...")}</span>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-x-1 align-middle">
+                <span>{status?.detected_version || "-"}</span>
+                {statusLoading && <LoadingSpinner className="h-3 w-3" />}
+              </span>
+            )}
           </div>
 
           {installPanelOpen ? (
@@ -1559,14 +2001,14 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                       theme="primary"
                       text={$at("Update")}
                       onClick={() => handleInstallVpnTool(tool)}
-                      disabled={busy || installRunning || !selectedVersion || !selectedAsset}
+                      disabled={actionDisabled || !selectedVersion || !selectedAsset}
                     />
                     <Button
                       size="SM"
                       theme="danger"
                       text={$at("Uninstall")}
                       onClick={() => handleUninstallVpnToolVersion(tool, uninstallVersion)}
-                      disabled={busy || installRunning || !uninstallVersion}
+                      disabled={actionDisabled || !uninstallVersion}
                     />
                   </>
                 ) : (
@@ -1575,7 +2017,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                     theme="primary"
                     text={$at("Install")}
                     onClick={() => handleInstallVpnTool(tool)}
-                    disabled={busy || installRunning || !selectedVersion || !selectedAsset}
+                    disabled={actionDisabled || !selectedVersion || !selectedAsset}
                   />
                 )}
               </div>
@@ -1748,6 +2190,28 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
               </SettingsItem>
             )}
 
+            {loaderData.authMode === "password" && (
+              <SettingsItem
+                title={$at("Two-Factor Authentication")}
+                description={
+                  loaderData.totpEnabled
+                    ? $at("Enabled. Local logins require a code from your authenticator app.")
+                    : $at("Require a one-time code from an authenticator app at every local login.")
+                }
+              >
+                <AntdButton
+                  type="primary"
+                  onClick={() => {
+                    setModalView(loaderData.totpEnabled ? "totpDisable" : "totpEnable");
+                    setOpenDialog(true);
+                  }}
+                  className={isMobile ? "w-full" : ""}
+                >
+                  {loaderData.totpEnabled ? $at("Disable 2FA") : $at("Enable 2FA")}
+                </AntdButton>
+              </SettingsItem>
+            )}
+
             <FirewallSettings />
 
           </div>
@@ -1779,14 +2243,16 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
         <div className="overflow-x-auto pb-2">
           <div className="flex min-w-max">
             {[
-              { id: "tailscale", label: "TailScale" },
-              { id: "zerotier", label: "ZeroTier" },
-              { id: "wireguard", label: "WireGuard" },
-              { id: "easytier", label: "EasyTier" },
-              { id: "vnt", label: "Vnt" },
-              { id: "cloudflared", label: "CloudFlare" },
-				      { id: "frp", label: "Frp" },
-				      { id: "netbird", label: "Netbird" },
+              { id: "tailscale", label: "Tailscale", logo: tailscaleLogo },
+              { id: "zerotier", label: "ZeroTier", logo: zerotierLogo },
+              { id: "wireguard", label: "WireGuard", logo: wireguardLogo },
+              { id: "easytier", label: "EasyTier", logo: easytierLogo },
+              { id: "vnt", label: "Vnt", logo: vntLogo },
+              { id: "vnt2", label: "Vnt2", logo: vntLogo },
+              { id: "cloudflared", label: "CloudFlare", logo: cloudflareLogo },
+				      { id: "frp", label: "Frp", logo: frpLogo },
+              { id: "nps", label: "NPS", logo: npsLogo },
+				      { id: "netbird", label: "NetBird", logo: netbirdLogo },
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -1800,6 +2266,23 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                   }
                 `}
               >
+                {tab.logo && (
+                  <span
+                    style={{
+                      flex: "none",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      width: 20,
+                      height: 20,
+                      borderRadius: 4,
+                      // A light chip keeps dark marks (Tailscale) readable in the dark theme.
+                      backgroundColor: "#fff",
+                    }}
+                  >
+                    <img src={tab.logo} alt="" width={16} height={16} style={{ display: "block", objectFit: "contain" }} />
+                  </span>
+                )}
                 {tab.label}
               </button>
             ))}
@@ -1845,7 +2328,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                           {/* TailScale use xEdge server - checkbox on the right */}
                           <div className="flex items-center justify-between">
                             <span className="text-sm text-slate-700 dark:text-slate-300">
-                              {$at("TailScale use xEdge server")}
+                              {$at("Tailscale use xEdge server")}
                             </span>
                             <Checkbox
                               disabled={tailScaleBusy || tailScaleConnectionState !== "disconnected"}
@@ -1862,7 +2345,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 
                           {tailScaleConnectionState === "connecting" && (
                             <div className="flex items-center justify-between gap-x-2">
-                              <p>Connecting...</p>
+                              <p className="text-slate-700 dark:text-slate-300">Connecting...</p>
                               <Button
                                 size="SM"
                                 theme="light"
@@ -1877,10 +2360,10 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                             <div className="space-y-4">
                               <div className="flex items-center gap-x-2 justify-between">
                                 {tailScaleLoginUrl && (
-                                  <p>{$at("Login URL:")} <a href={tailScaleLoginUrl} target="_blank" rel="noopener noreferrer" className="text-blue-600 dark:text-blue-400">LoginUrl</a></p>
+                                  <p className="text-slate-700 dark:text-slate-300">{$at("Login URL:")} <a href={tailScaleLoginUrl} target="_blank" rel="noopener noreferrer" className="text-blue-600 dark:text-blue-400">LoginUrl</a></p>
                                 )}
                                 {!tailScaleLoginUrl && (
-                                  <p>{$at("Wait to obtain the Login URL")}</p>
+                                  <p className="text-slate-700 dark:text-slate-300">{$at("Wait to obtain the Login URL")}</p>
                                 )}
                                 <Button
                                   size="SM"
@@ -1957,7 +2440,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                               <span className="text-sm text-slate-600 dark:text-slate-400">
                                 {$at("Network ID")}
                               </span>
-                              <span className="text-right text-sm font-medium">
+                              <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                                 {zeroTierNetworkID}
                               </span>
                             </div>
@@ -1978,7 +2461,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                               <span className="text-sm text-slate-600 dark:text-slate-400">
                                 {$at("Network ID")}
                               </span>
-                              <span className="text-right text-sm font-medium">
+                              <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                                 {zeroTierNetworkID}
                               </span>
                             </div>
@@ -1986,7 +2469,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                               <span className="text-sm text-slate-600 dark:text-slate-400">
                                 {$at("Network IP")}
                               </span>
-                              <span className="text-right text-sm font-medium">
+                              <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                                 {zeroTierIP}
                               </span>
                             </div> 
@@ -2041,13 +2524,13 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                   <GridCard>
                     <div className="p-4">
                       <div className="space-y-4">
-                        <TextAreaWithLabel
+                        <ConfigTemplateField
                           label={$at("Edit wg0.conf")}
-                          placeholder={$at("Enter WireGuard configuration")}
+                          template={WIREGUARD_CONF_TEMPLATE}
                           value={wireguardConfigFileContent || ""}
-                          rows={5}
+                          rows={10}
                           readOnly={wireguardRunningStatus.running}
-                          onChange={e => setWireguardConfigFileContent(e.target.value)}
+                          onChange={setWireguardConfigFileContent}
                         />
                         <div className="flex items-center gap-x-2">
                           {wireguardRunningStatus.running ? (
@@ -2096,9 +2579,21 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                           <div className="flex-1 space-y-2">
                             <div className="flex justify-between border-t border-slate-800/10 pt-2 dark:border-slate-300/20">
                               <span className="text-sm text-slate-600 dark:text-slate-400">
+                                {$at("Config Mode")}
+                              </span>
+                              <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
+                                {easyTierConfig.config_mode === "file"
+                                  ? $at("Config File")
+                                  : $at("Parameters")}
+                              </span>
+                            </div>
+                            {easyTierConfig.config_mode !== "file" && (
+                              <>
+                            <div className="flex justify-between border-slate-800/10 pt-2 dark:border-slate-300/20">
+                              <span className="text-sm text-slate-600 dark:text-slate-400">
                                 {$at("Network Node")}
                               </span>
-                              <span className="text-right text-sm font-medium">
+                              <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                                 {easyTierConfig.node || tempEasyTierNetworkNode}
                               </span>
                             </div>
@@ -2106,7 +2601,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                               <span className="text-sm text-slate-600 dark:text-slate-400">
                                 {$at("Network Name")}
                               </span>
-                              <span className="text-right text-sm font-medium">
+                              <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                                 {easyTierConfig.name || tempEasyTierNetworkName}
                               </span>
                             </div>
@@ -2114,10 +2609,12 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                               <span className="text-sm text-slate-600 dark:text-slate-400">
                                 {$at("Network Secret")}
                               </span>
-                              <span className="text-right text-sm font-medium">
+                              <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                                 {easyTierConfig.secret || tempEasyTierNetworkSecret}
                               </span>
                             </div>
+                              </>
+                            )}
                             
                             <div className="flex items-center gap-x-2">
                               <Button
@@ -2144,7 +2641,33 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                           <div className="space-y-4"> 
                             <div className="space-y-4">
                               <SettingsItem
-                                title={$at("Network Node")}
+                                title={$at("Config Mode")}
+                                description=""
+                              >
+                                <Select
+                                  className={isMobile ? "!w-full !h-[36px]" : "!w-[28%] !h-[36px]"}
+                                  value={tempEasyTierConfigMode}
+                                  onChange={e => setTempEasyTierConfigMode(e)}
+                                  options={[
+                                    { value: "params", label: $at("Parameters") },
+                                    { value: "file", label: $at("Config File") },
+                                  ]}
+                                />
+                              </SettingsItem>
+                            </div>
+                            {tempEasyTierConfigMode === "file" ? (
+                              <ConfigTemplateField
+                                label={$at("Edit easytier config (TOML)")}
+                                description={$at("Passed to easytier-core -c; every other parameter is ignored.")}
+                                template={EASYTIER_TOML_TEMPLATE}
+                                value={easyTierConfigFileContent || ""}
+                                onChange={setEasyTierConfigFileContent}
+                              />
+                            ) : (
+                              <>
+                            <div className="space-y-4">
+                              <SettingsItem
+                                title={$at("Network Node (Optional)")}
                                 description=""
                               >
                                 <Select
@@ -2162,7 +2685,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                               <div className="flex items-end gap-x-2">
                                 <InputFieldWithLabel
                                   size="SM"
-                                  label={$at("Network Node")}
+                                  label={$at("Network Node (Optional)")}
                                   value={tempEasyTierNetworkNode}
                                   onChange={e => setTempEasyTierNetworkNode(e.target.value)}
                                   placeholder={$at("Enter EasyTier Network Node")}
@@ -2172,7 +2695,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                             <div className="flex items-end gap-x-2">
                               <InputFieldWithLabel
                                 size="SM"
-                                label={$at("Network Name")}
+                                label={$at("Network Name (Required)")}
                                 value={tempEasyTierNetworkName}
                                 onChange={e => setTempEasyTierNetworkName(e.target.value)}
                                 placeholder={$at("Enter EasyTier Network Name")}
@@ -2181,12 +2704,14 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                             <div className="flex items-end gap-x-2">
                               <InputFieldWithLabel
                                 size="SM"
-                                label={$at("Network Secret")}
+                                label={$at("Network Secret (Optional)")}
                                 value={tempEasyTierNetworkSecret}
                                 onChange={e => setTempEasyTierNetworkSecret(e.target.value)}
                                 placeholder={$at("Enter EasyTier Network Secret")}
                               />
                             </div> 
+                              </>
+                            )}
 
                             <div className="flex items-center gap-x-2">
                               <Button
@@ -2217,7 +2742,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                               <span className="text-sm text-slate-600 dark:text-slate-400">
                                 {$at("Config Mode")}
                               </span>
-                              <span className="text-right text-sm font-medium">
+                              <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                                 {vntConfig.config_mode === "file" ? $at("Config File") : $at("Parameters")}
                               </span>
                             </div>
@@ -2227,7 +2752,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                                 <span className="text-sm text-slate-600 dark:text-slate-400">
                                   {$at("Config")}
                                 </span>
-                                <span className="text-right text-sm font-medium">
+                                <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                                   {$at("Using config file")}
                                 </span>
                               </div>
@@ -2237,7 +2762,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                                   <span className="text-sm text-slate-600 dark:text-slate-400">
                                     {$at("Token")}
                                   </span>
-                                  <span className="text-right text-sm font-medium">
+                                  <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                                     {vntConfig.token || tempVntToken}
                                   </span>
                                 </div>
@@ -2246,7 +2771,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                                     <span className="text-sm text-slate-600 dark:text-slate-400">
                                       {$at("Device ID")}
                                     </span>
-                                    <span className="text-right text-sm font-medium">
+                                    <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                                       {vntConfig.device_id || tempVntDeviceId}
                                     </span>
                                   </div>
@@ -2256,7 +2781,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                                     <span className="text-sm text-slate-600 dark:text-slate-400">
                                       {$at("Name")}
                                     </span>
-                                    <span className="text-right text-sm font-medium">
+                                    <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                                       {vntConfig.name || tempVntName}
                                     </span>
                                   </div>
@@ -2266,7 +2791,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                                     <span className="text-sm text-slate-600 dark:text-slate-400">
                                       {$at("Server Address")}
                                     </span>
-                                    <span className="text-right text-sm font-medium">
+                                    <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
                                       {vntConfig.server_addr || tempVntServerAddr}
                                     </span>
                                   </div>
@@ -2318,12 +2843,13 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                             {vntConfigMode === "file" ? (
                               // Config File Mode
                               <div className="space-y-4">
-                                <TextAreaWithLabel
+                                <ConfigTemplateField
                                   label={$at("Edit vnt.ini")}
-                                  placeholder={$at("Enter vnt-cli configuration")}
+                                  description={$at("The content is YAML, the .ini suffix is historical.")}
+                                  template={VNT_INI_TEMPLATE}
                                   value={vntConfigFileContent || ""}
-                                  rows={5}
-                                  onChange={e => setVntConfigFileContent(e.target.value)}
+                                  rows={10}
+                                  onChange={setVntConfigFileContent}
                                 />
                               </div>
                             ) : (
@@ -2417,6 +2943,242 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                 </AutoHeight>
           )}
 
+          {activeTab === "vnt2" && (
+            <AutoHeight>
+              <GridCard>
+                <div className="p-4">
+                  <div className="space-y-4">
+                    {renderVpnToolManager("vnt2", "Vnt2")}
+                    { vnt2RunningStatus.running ? (
+                      <div className="flex-1 space-y-2">
+                        <div className="flex justify-between border-slate-800/10 pt-2 dark:border-slate-300/20">
+                          <span className="text-sm text-slate-600 dark:text-slate-400">
+                            {$at("Config Mode")}
+                          </span>
+                          <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
+                            {vnt2Config.config_mode === "file"
+                              ? $at("Config File")
+                              : vnt2Config.config_mode === "sub"
+                                ? $at("Subscription")
+                                : $at("Parameters")}
+                          </span>
+                        </div>
+
+                        {vnt2Config.config_mode === "sub" ? (
+                          <div className="flex justify-between border-t border-slate-800/10 pt-2 dark:border-slate-300/20">
+                            <span className="text-sm text-slate-600 dark:text-slate-400">
+                              {$at("Config")}
+                            </span>
+                            <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
+                              {$at("Using subscription")}
+                            </span>
+                          </div>
+                        ) : vnt2Config.config_mode === "file" ? (
+                          <div className="flex justify-between border-t border-slate-800/10 pt-2 dark:border-slate-300/20">
+                            <span className="text-sm text-slate-600 dark:text-slate-400">
+                              {$at("Config")}
+                            </span>
+                            <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
+                              {$at("Using config file")}
+                            </span>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="flex justify-between border-t border-slate-800/10 pt-2 dark:border-slate-300/20">
+                              <span className="text-sm text-slate-600 dark:text-slate-400">
+                                {$at("Network Code")}
+                              </span>
+                              <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
+                                {vnt2Config.network_code || tempVnt2NetworkCode}
+                              </span>
+                            </div>
+                            {(vnt2Config.device_id || tempVnt2DeviceId) && (
+                              <div className="flex justify-between border-t border-slate-800/10 pt-2 dark:border-slate-300/20">
+                                <span className="text-sm text-slate-600 dark:text-slate-400">
+                                  {$at("Device ID")}
+                                </span>
+                                <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
+                                  {vnt2Config.device_id || tempVnt2DeviceId}
+                                </span>
+                              </div>
+                            )}
+                            {(vnt2Config.name || tempVnt2Name) && (
+                              <div className="flex justify-between border-t border-slate-800/10 pt-2 dark:border-slate-300/20">
+                                <span className="text-sm text-slate-600 dark:text-slate-400">
+                                  {$at("Name")}
+                                </span>
+                                <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
+                                  {vnt2Config.name || tempVnt2Name}
+                                </span>
+                              </div>
+                            )}
+                            {(vnt2Config.server_addr || tempVnt2ServerAddr) && (
+                              <div className="flex justify-between border-t border-slate-800/10 pt-2 dark:border-slate-300/20">
+                                <span className="text-sm text-slate-600 dark:text-slate-400">
+                                  {$at("Server Address")}
+                                </span>
+                                <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
+                                  {vnt2Config.server_addr || tempVnt2ServerAddr}
+                                </span>
+                              </div>
+                            )}
+                          </>
+                        )}
+
+                        <div className="flex justify-between border-t border-slate-800/10 pt-2 dark:border-slate-300/20">
+                          <span className="text-sm text-slate-600 dark:text-slate-400">
+                            {$at("Control Port")}
+                          </span>
+                          <span className="text-right text-sm font-medium text-slate-900 dark:text-slate-100">
+                            {vnt2Config.ctrl_port === 0 ? $at("Disabled") : vnt2Config.ctrl_port ?? 29871}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-x-2">
+                          <Button
+                            size="SM"
+                            theme="danger"
+                            text={$at("Stop")}
+                            onClick={handleStopVnt2}
+                          />
+                          <Button
+                            size="SM"
+                            theme="light"
+                            text={$at("Log")}
+                            onClick={handleGetVnt2Log}
+                          />
+                          <Button
+                            size="SM"
+                            theme="light"
+                            text={$at("Info")}
+                            disabled={vnt2Config.ctrl_port === 0}
+                            onClick={handleGetVnt2Info}
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="space-y-4">
+                        <div className="space-y-4">
+                          <SettingsItem title={$at("Config Mode")} description="">
+                            <Select
+                              className={isMobile ? "!w-full !h-[36px]" : "!w-[28%] !h-[36px]"}
+                              value={vnt2ConfigMode}
+                              onChange={e => setVnt2ConfigMode(e)}
+                              options={[
+                                { value: "params", label: $at("Parameters") },
+                                { value: "file", label: $at("Config File") },
+                                { value: "sub", label: $at("Subscription") },
+                              ]}
+                            />
+                          </SettingsItem>
+                        </div>
+
+                        <div className="flex items-end gap-x-2">
+                          <InputFieldWithLabel
+                            size="SM"
+                            type="number"
+                            label={$at("Control Port (0 = disabled)")}
+                            value={vnt2CtrlPort}
+                            onChange={e => setVnt2CtrlPort(e.target.value)}
+                            placeholder="29871"
+                          />
+                        </div>
+
+                        {vnt2ConfigMode === "file" && (
+                          <p className="-mt-2 text-xs text-gray-500 dark:text-gray-400">
+                            {$at("Overrides ctrl_port in the config file, which is ignored at runtime.")}
+                          </p>
+                        )}
+
+                        {vnt2ConfigMode === "file" ? (
+                          <div className="space-y-4">
+                            <ConfigTemplateField
+                              label={$at("Edit vnt2 config (TOML)")}
+                              template={VNT2_TOML_TEMPLATE}
+                              value={vnt2ConfigFileContent || ""}
+                              rows={10}
+                              onChange={setVnt2ConfigFileContent}
+                            />
+                          </div>
+                        ) : vnt2ConfigMode === "sub" ? (
+                          <div className="space-y-4">
+                            <div className="flex items-end gap-x-2">
+                              <InputFieldWithLabel
+                                size="SM"
+                                label={$at("Subscription Link (Required)")}
+                                value={tempVnt2SubLink}
+                                onChange={e => setTempVnt2SubLink(e.target.value)}
+                                placeholder={$at("Enter subscription link")}
+                              />
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="space-y-4">
+                            <div className="flex items-end gap-x-2">
+                              <InputFieldWithLabel
+                                size="SM"
+                                label={$at("Network Code (Required)")}
+                                value={tempVnt2NetworkCode}
+                                onChange={e => setTempVnt2NetworkCode(e.target.value)}
+                                placeholder={$at("Enter Network Code")}
+                              />
+                            </div>
+                            <div className="flex items-end gap-x-2">
+                              <InputFieldWithLabel
+                                size="SM"
+                                label={$at("Device ID (Optional)")}
+                                value={tempVnt2DeviceId}
+                                onChange={e => setTempVnt2DeviceId(e.target.value)}
+                                placeholder={$at("Enter Device ID")}
+                              />
+                            </div>
+                            <div className="flex items-end gap-x-2">
+                              <InputFieldWithLabel
+                                size="SM"
+                                label={$at("Name (Optional)")}
+                                value={tempVnt2Name}
+                                onChange={e => setTempVnt2Name(e.target.value)}
+                                placeholder={$at("Enter Device Name")}
+                              />
+                            </div>
+                            <div className="flex items-end gap-x-2">
+                              <InputFieldWithLabel
+                                size="SM"
+                                label={$at("Server Address (Optional)")}
+                                value={tempVnt2ServerAddr}
+                                onChange={e => setTempVnt2ServerAddr(e.target.value)}
+                                placeholder={$at("Enter Server Address")}
+                              />
+                            </div>
+                            <div className="flex items-end gap-x-2">
+                              <InputFieldWithLabel
+                                size="SM"
+                                type="password"
+                                label={$at("Network Password (Optional)")}
+                                value={tempVnt2Password}
+                                onChange={e => setTempVnt2Password(e.target.value)}
+                                placeholder={$at("Enter Network Password")}
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="flex items-center gap-x-2">
+                          <Button
+                            size="SM"
+                            theme="primary"
+                            text={$at("Start")}
+                            onClick={handleStartVnt2}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </GridCard>
+            </AutoHeight>
+          )}
+
           {activeTab === "cloudflared" && (
                 <AutoHeight>
                   <GridCard>
@@ -2472,13 +3234,13 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                     <div className="p-4">
                       <div className="space-y-4">
                         {renderVpnToolManager("frpc", "frpc")}
-                        <TextAreaWithLabel
+                        <ConfigTemplateField
                           label={$at("Edit frpc.toml")}
-                          placeholder={$at("Enter frpc configuration")}
+                          template={FRPC_TOML_TEMPLATE}
                           value={frpcToml || ""}
-                          rows={3}
+                          rows={10}
                           readOnly={frpcRunningStatus.running}
-                          onChange={e => setFrpcToml(e.target.value)}
+                          onChange={setFrpcToml}
                         />
                         <div className="flex items-center gap-x-2">
                           {frpcRunningStatus.running ? (
@@ -2511,6 +3273,51 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
                 </AutoHeight>
 			)}
 
+          {activeTab === "nps" && (
+            <AutoHeight>
+              <GridCard>
+                <div className="p-4">
+                  <div className="space-y-4">
+                    {renderVpnToolManager("npc", "npc")}
+                    <TextAreaWithLabel
+                      label={$at("npc launch arguments")}
+                      placeholder={$at("e.g. -launch=\"npc://client_id@server:8024/ws?type=auto&subprotocol=binary\"")}
+                      value={npcArgs || ""}
+                      rows={3}
+                      readOnly={npcRunningStatus.running}
+                      onChange={e => setNpcArgs(e.target.value)}
+                    />
+                    <div className="flex items-center gap-x-2">
+                      {npcRunningStatus.running ? (
+                        <div className="flex items-center gap-x-2">
+                          <Button
+                            size="SM"
+                            theme="danger"
+                            text={$at("Stop")}
+                            onClick={handleStopNpc}
+                          />
+                          <Button
+                            size="SM"
+                            theme="light"
+                            text={$at("Log")}
+                            onClick={handleGetNpcLog}
+                          />
+                        </div>
+                      ) : (
+                        <Button
+                          size="SM"
+                          theme="primary"
+                          text={$at("Start")}
+                          onClick={handleStartNpc}
+                        />
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </GridCard>
+            </AutoHeight>
+          )}
+
 			{activeTab === "netbird" && (
 				<AutoHeight>
 					<GridCard>
@@ -2528,17 +3335,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 								<div className={netbirdBusy ? "pointer-events-none opacity-50" : ""}>
 									{/* Not running state */}
 									{netbirdAutoStartPending && !netbirdStatus.running && (
-										<div className="space-y-4">
-											{netbirdManagementUrl && (
-												<InputFieldWithLabel
-													size="SM"
-													label={$at("Management URL")}
-													value={netbirdManagementUrl}
-													disabled={true}
-													placeholder={$at("Enter management URL")}
-												/>
-											)}
-										</div>
+										<div className="space-y-4">{renderNetbirdManagementServer(false)}</div>
 									)}
 
 									{!netbirdAutoStartPending && !netbirdStatus.running && (
@@ -2556,14 +3353,8 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 									{/* Down state - needs login */}
 									{netbirdStatus.running && netbirdStatus.state === "down" && (
 										<div className="space-y-4">
-											<div className="flex items-end gap-x-2">
-												<InputFieldWithLabel
-													size="SM"
-													label={$at("Management URL")}
-													value={netbirdManagementUrl}
-													onChange={e => setNetbirdManagementUrl(e.target.value)}
-													placeholder={$at("Enter management URL")}
-												/>
+											{renderNetbirdManagementServer(true)}
+											<div className="flex items-center gap-x-2">
 												<Button
 													size="SM"
 													theme="primary"
@@ -2571,8 +3362,6 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 													onClick={handleNetbirdUp}
 													disabled={netbirdPolling}
 												/>
-											</div>
-											<div className="flex items-center gap-x-2">
 												<Button
 													size="SM"
 													theme="danger"
@@ -2585,13 +3374,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 
 									{netbirdStatus.running && netbirdStatus.state === "starting" && (
 										<div className="space-y-4">
-											<InputFieldWithLabel
-												size="SM"
-												label={$at("Management URL")}
-												value={netbirdManagementUrl}
-												disabled={true}
-												placeholder={$at("Enter management URL")}
-											/>
+											{renderNetbirdManagementServer(false)}
 											<div className="flex items-center gap-x-2">
 												<Button
 													size="SM"
@@ -2606,14 +3389,8 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 								{/* Disconnected state - after netbird down or service start */}
 								{netbirdStatus.running && netbirdStatus.state === "disconnected" && (
 									<div className="space-y-4">
-										<div className="flex items-end gap-x-2">
-											<InputFieldWithLabel
-												size="SM"
-												label={$at("Management URL")}
-												value={netbirdManagementUrl}
-												onChange={e => setNetbirdManagementUrl(e.target.value)}
-												placeholder={$at("Enter management URL")}
-											/>
+										{renderNetbirdManagementServer(true)}
+										<div className="flex items-center gap-x-2">
 											<Button
 												size="SM"
 												theme="primary"
@@ -2621,8 +3398,6 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 												onClick={handleNetbirdUp}
 												disabled={netbirdPolling}
 											/>
-										</div>
-										<div className="flex items-center gap-x-2">
 											<Button
 												size="SM"
 												theme="danger"
@@ -2636,13 +3411,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 								{/* Needs auth state - waiting for SSO */}
 								{netbirdStatus.running && netbirdStatus.state === "needs_auth" && (
 									<div className="space-y-4">
-										<InputFieldWithLabel
-											size="SM"
-											label={$at("Management URL")}
-											value={netbirdManagementUrl}
-											disabled={true}
-											placeholder={$at("Enter management URL")}
-										/>
+										{renderNetbirdManagementServer(false)}
 										{netbirdStatus.ssoLoginUrl && (
 											<div className="space-y-2 rounded-md border border-slate-200/60 p-3 dark:border-slate-700/60">
 												<div className="text-sm font-medium text-slate-700 dark:text-slate-200">
@@ -2686,6 +3455,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 								{/* Connected no port state */}
 								{netbirdStatus.running && netbirdStatus.state === "connected_no_port" && (
 									<div className="space-y-4">
+										{renderNetbirdManagementServer(false)}
 										<div className="flex items-center gap-x-2">
 											<InputFieldWithLabel
 												size="SM"
@@ -2693,15 +3463,6 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 												value={netbirdStatus.ip || ""}
 												disabled={true}
 												placeholder="NetBird IP"
-											/>
-										</div>
-										<div className="flex items-center gap-x-2">
-											<InputFieldWithLabel
-												size="SM"
-												label={$at("Management URL")}
-												value={netbirdManagementUrl}
-												disabled={true}
-												placeholder={$at("Enter management URL")}
 											/>
 										</div>
 										<div className="flex items-center gap-x-2">
@@ -2724,6 +3485,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 								{/* Fully connected state */}
 								{netbirdStatus.running && netbirdStatus.state === "connected" && (
 									<div className="space-y-4">
+										{renderNetbirdManagementServer(false)}
 										<div className="flex items-center gap-x-2">
 											<InputFieldWithLabel
 												size="SM"
@@ -2731,15 +3493,6 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
 												value={netbirdStatus.ip || ""}
 												disabled={true}
 												placeholder="NetBird IP"
-											/>
-										</div>
-										<div className="flex items-center gap-x-2">
-											<InputFieldWithLabel
-												size="SM"
-												label={$at("Management URL")}
-												value={netbirdManagementUrl}
-												disabled={true}
-												placeholder={$at("Enter management URL")}
 											/>
 										</div>
 										<div className="flex items-center gap-x-2">
@@ -2864,6 +3617,15 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
       />
 
       <LogDialog
+        open={showNpcLogModal}
+        onClose={() => {
+          setShowNpcLogModal(false);
+        }}
+        title="Npc Log"
+        description={npcLog}
+      />
+
+      <LogDialog
         open={showVntLogModal}
         onClose={() => {
           setShowVntLogModal(false);
@@ -2879,6 +3641,24 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
         }}
         title="Vnt Info"
         description={vntInfo}
+		/>
+
+		<LogDialog
+			open={showVnt2LogModal}
+			onClose={() => {
+				setShowVnt2LogModal(false);
+			}}
+			title="Vnt2 Log"
+			description={vnt2Log}
+		/>
+
+		<LogDialog
+			open={showVnt2InfoModal}
+			onClose={() => {
+				setShowVnt2InfoModal(false);
+			}}
+			title="Vnt2 Info"
+			description={vnt2Info}
 		/>
 
 		<LogDialog

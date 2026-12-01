@@ -1,9 +1,18 @@
 import React from "react";
 import { useReactAt } from "i18n-auto-extractor/react";
 import NetworkSVG from "@assets/second/network.svg?react";
+import tailscaleLogo from "@assets/logos/tailscale.png";
+import zerotierLogo from "@assets/logos/zerotier.png";
+import netbirdLogo from "@assets/logos/netbird.png";
+import wireguardLogo from "@assets/logos/wireguard.png";
+import easytierLogo from "@assets/logos/easytier.png";
+import vntLogo from "@assets/logos/vnt.png";
+import frpLogo from "@assets/logos/frp.png";
+import npsLogo from "@assets/logos/nps.png";
+import cloudflareLogo from "@assets/logos/cloudflare.png";
 
 import { useUiStore, useVpnStore, type TunnelEntry, type TunnelKey } from "@/hooks/stores";
-import { useRemoteTunnels } from "@/hooks/useRemoteTunnels";
+import { STATUS_COLORS } from "@/hooks/connectionStatus";
 import { StatusPanel, StatusPanelRow } from "@/layout/core/bar_bottom/StatusPanel";
 
 export interface RemoteStatusPanelProps {
@@ -26,8 +35,8 @@ const STATE_LABEL: Record<string, string> = {
   disabled: "Disabled",
 };
 
-const GREEN = "rgba(0, 205, 27, 1)";
-const GREY = "rgba(205, 205, 205, 1)";
+const GREEN = STATUS_COLORS.ok;
+const GREY = STATUS_COLORS.idle;
 
 function tunnelUp(state?: string) {
   return state === "connected" || state === "logined";
@@ -36,9 +45,7 @@ function tunnelUp(state?: string) {
 // remoteIconColor colors the network icon in front of the Remote button. A
 // single tunnel is enough to make remote access possible, so the icon turns
 // green as soon as any overlay network is up, and stays grey when none is
-// connected. TailScale and ZeroTier are always known; the remaining tunnels only
-// report while the drawer has been opened at least once, so before that the icon
-// reflects the two built-in ones only.
+// connected. Tunnel status is refreshed by the layout even while drawers are closed.
 export function remoteIconColor(
   tailScaleState?: string,
   zeroTierState?: string,
@@ -55,6 +62,7 @@ interface TunnelRow {
   up: boolean;
   state?: string;
   detail?: string;
+  logo: string;
 }
 
 // RemoteStatusPanel is the drawer behind the Remote button. It lists every
@@ -63,29 +71,27 @@ interface TunnelRow {
 export default function RemoteStatusPanel({
   tailScaleState,
   zeroTierState,
-  active = true,
 }: RemoteStatusPanelProps) {
   const { $at } = useReactAt();
   const tunnelEntries = useVpnStore(state => state.tunnelEntries);
 
-  // On the desktop bar the panel content only mounts while the drawer is open.
-  // The mobile drawer keeps its children mounted, so it passes `active` instead.
-  useRemoteTunnels(active);
-
-  const flagRow = (key: TunnelKey, name: string): TunnelRow => {
+  const flagRow = (key: TunnelKey, name: string, logo: string): TunnelRow => {
     const entry = tunnelEntries[key];
-    return { key, name, up: Boolean(entry?.up), state: entry?.state, detail: entry?.detail };
+    return { key, name, up: Boolean(entry?.up), state: entry?.state, detail: entry?.detail, logo };
   };
 
   const rows: TunnelRow[] = [
-    { key: "tailscale", name: $at("TailScale"), up: tunnelUp(tailScaleState), state: tailScaleState },
-    { key: "zerotier", name: $at("Zerotier"), up: tunnelUp(zeroTierState), state: zeroTierState },
-    flagRow("netbird", $at("Netbird")),
-    flagRow("wireguard", $at("WireGuard")),
-    flagRow("easytier", $at("EasyTier")),
-    flagRow("vnt", $at("VNT")),
-    flagRow("frpc", $at("FRP")),
-    flagRow("cloudflared", $at("Cloudflare Tunnel")),
+    { key: "tailscale", name: $at("Tailscale"), up: tunnelUp(tailScaleState), state: tailScaleState, logo: tailscaleLogo },
+    { key: "zerotier", name: $at("ZeroTier"), up: tunnelUp(zeroTierState), state: zeroTierState, logo: zerotierLogo },
+    flagRow("netbird", $at("NetBird"), netbirdLogo),
+    flagRow("wireguard", $at("WireGuard"), wireguardLogo),
+    flagRow("easytier", $at("EasyTier"), easytierLogo),
+    flagRow("vnt", $at("VNT"), vntLogo),
+    // vnt2 is the same project as vnt and ships the same icon.
+    flagRow("vnt2", $at("VNT2"), vntLogo),
+    flagRow("frpc", $at("FRP"), frpLogo),
+    flagRow("npc", $at("NPS"), npsLogo),
+    flagRow("cloudflared", $at("Cloudflare Tunnel"), cloudflareLogo),
   ];
 
   // The address is what people actually want once a tunnel is up; until then the
@@ -113,6 +119,7 @@ export default function RemoteStatusPanel({
       {rows.map(row => (
         <StatusPanelRow
           key={row.key}
+          logo={row.logo}
           dotColor={row.up ? GREEN : GREY}
           label={row.name}
           value={valueFor(row)}

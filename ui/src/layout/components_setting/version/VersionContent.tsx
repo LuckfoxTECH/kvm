@@ -1,6 +1,6 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Button as AntdButton, Select } from "antd";
+import { Button as AntdButton, Alert, Select } from "antd";
 import { useReactAt } from "i18n-auto-extractor/react";
 import { CheckCircleIcon } from "@heroicons/react/20/solid";
 import { isMobile } from "react-device-detect";
@@ -12,7 +12,7 @@ import Card from "@components/Card";
 import LoadingSpinner from "@components/LoadingSpinner";
 import { Button } from "@components/Button";
 import { InputFieldWithLabel } from "@components/InputField";
-import { UpdateState, useDeviceStore, useUpdateStore } from "@/hooks/stores";
+import { UpdateState, useDeviceStore, useSettingsStore, useUpdateStore } from "@/hooks/stores";
 import notifications from "@/notifications";
 import { formatters } from "@/utils";
 import UploadSvg from "@/assets/second/upload.svg?react";
@@ -114,6 +114,11 @@ export default function SettingsVersion() {
   const updatePanelRef = useRef<HTMLDivElement | null>(null);
   const [customUpdateBaseURL, setCustomUpdateBaseURL] = useState("");
   const [updateDownloadProxy, setUpdateDownloadProxy] = useState("");
+  // Installing from the project's own release channels is a routine update.
+  // Anything else (custom URL, uploaded package) is arbitrary code, so it needs
+  // developer mode, exactly like opening a shell. Version checks stay free.
+  const developerMode = useSettingsStore(state => state.developerMode);
+  const canInstallUpdate = developerMode || officialUpdateSources.includes(updateSource);
 
   const currentVersions = useDeviceStore(state => {
     const { appVersion, systemVersion } = state;
@@ -277,11 +282,19 @@ export default function SettingsVersion() {
   }, [customUpdateBaseURL, openUpdatePanel, send, updateSource]);
 
   const onConfirmUpdate = useCallback(() => {
+    if (!canInstallUpdate) {
+      notifications.error("Developer mode is required to install updates from this source");
+      return;
+    }
     send("tryUpdate", {});
     setModalView("updating");
-  }, [send, setModalView]);
+  }, [canInstallUpdate, send, setModalView]);
 
   const startLocalUpdate = useCallback(() => {
+    if (!canInstallUpdate) {
+      notifications.error("Developer mode is required to install updates from this source");
+      return;
+    }
     send("setUpdateSource", { source: "local" }, resp => {
       if ("error" in resp) {
         notifications.error(`Failed to set update source: ${resp.error.data || "Unknown error"}`);
@@ -293,7 +306,7 @@ export default function SettingsVersion() {
       setTimeout(() => updatePanelRef.current?.scrollIntoView({ block: "nearest" }), 0);
       send("tryUpdate", {});
     });
-  }, [send, setModalView]);
+  }, [canInstallUpdate, send, setModalView]);
 
   useEffect(() => {
     if (!isUpdateDialogOpen) return;
@@ -359,15 +372,23 @@ export default function SettingsVersion() {
               />
 
               {updateSource === "local" ? (
-                <LocalPackageUpload
-                  packageInfo={localPackageInfo}
-                  onClearPackage={clearLocalPackage}
-                  onPackageReady={(info) => {
-                    setLocalPackageInfoChecked(true);
-                    setLocalPackageInfo(info);
-                  }}
-                  onPackageReset={resetLocalPackageUi}
-                />
+                canInstallUpdate ? (
+                  <LocalPackageUpload
+                    packageInfo={localPackageInfo}
+                    onClearPackage={clearLocalPackage}
+                    onPackageReady={(info) => {
+                      setLocalPackageInfoChecked(true);
+                      setLocalPackageInfo(info);
+                    }}
+                    onPackageReset={resetLocalPackageUi}
+                  />
+                ) : (
+                  <DeveloperModeRequiredNotice
+                    description={$at(
+                      "Installing a local package is disabled while developer mode is off. Turn on Developer Mode in Settings > Advanced to use it.",
+                    )}
+                  />
+                )
               ) : (
                 <div className="flex items-center justify-start">
                   <AntdButton type="primary" onClick={checkForUpdates} className={isMobile ? "w-full" : ""}>
@@ -382,6 +403,7 @@ export default function SettingsVersion() {
                     type="primary"
                     onClick={startLocalUpdate}
                     className={isMobile ? "w-full" : ""}
+                    disabled={!canInstallUpdate}
                   >
                     {$at("Start Update")}
                   </AntdButton>
@@ -395,6 +417,7 @@ export default function SettingsVersion() {
                 onClose={closeUpdateDialog}
                 onConfirmUpdate={onConfirmUpdate}
                 updateSource={updateSource}
+                canInstallUpdate={canInstallUpdate}
                 updateDownloadProxy={updateDownloadProxy}
                 onUpdateDownloadProxyChange={setUpdateDownloadProxy}
                 onSaveUpdateDownloadProxy={applyUpdateDownloadProxy}
@@ -697,10 +720,19 @@ function LocalPackageUploadStatus({
   return null;
 }
 
+// Sources that ship packages signed by the project itself. Everything else
+// carries arbitrary code, so the UI asks for developer mode before installing.
+const officialUpdateSources = ["github", "gitee", "cdn", "r2"];
+
+// The r2 source is a preset mirror: the URL comes from the firmware and is not
+// editable, so the panel only shows it for reference.
+const r2UpdateBaseURL = "https://picokvm.top/luckfox_picokvm_firmware/lastest/";
+
 const updateSourceOptions = [
   //{ value: "cdn", label: "CDN" },
   { value: "github", label: "github" },
   //{ value: "gitee", label: "gitee" },
+  { value: "r2", label: "r2" },
   { value: "custom", label: "custom" },
   { value: "local", label: "local" },
 ];
@@ -735,6 +767,9 @@ function UpdateSourceSettings({
           onChange={e => onUpdateSourceChange(e)}
         />
       </SettingsItem>
+      {updateSource === "r2" && (
+        <div className="text-xs text-gray-500 break-all">{r2UpdateBaseURL}</div>
+      )}
       {updateSource === "custom" && (
         <div className="flex items-end gap-x-2">
           <InputFieldWithLabel
@@ -753,10 +788,23 @@ function UpdateSourceSettings({
   );
 }
 
+function DeveloperModeRequiredNotice({ description }: { description: string }) {
+  const { $at } = useReactAt();
+  return (
+    <Alert
+      type="warning"
+      showIcon
+      message={$at("Developer mode is required")}
+      description={description}
+    />
+  );
+}
+
 function UpdateContent({
   onClose,
   onConfirmUpdate,
   updateSource,
+  canInstallUpdate,
   updateDownloadProxy,
   onUpdateDownloadProxyChange,
   onSaveUpdateDownloadProxy,
@@ -764,6 +812,7 @@ function UpdateContent({
   onClose: () => void;
   onConfirmUpdate: () => void;
   updateSource: string;
+  canInstallUpdate: boolean;
   updateDownloadProxy: string;
   onUpdateDownloadProxyChange: (proxy: string) => void;
   onSaveUpdateDownloadProxy: () => void;
@@ -809,6 +858,7 @@ function UpdateContent({
           onClose={onClose}
           versionInfo={versionInfo!}
           updateSource={updateSource}
+          canInstallUpdate={canInstallUpdate}
           updateDownloadProxy={updateDownloadProxy}
           onUpdateDownloadProxyChange={onUpdateDownloadProxyChange}
           onSaveUpdateDownloadProxy={onSaveUpdateDownloadProxy}
@@ -1212,6 +1262,7 @@ function UpdateAvailableState({
   onConfirmUpdate,
   onClose,
   updateSource,
+  canInstallUpdate,
   updateDownloadProxy,
   onUpdateDownloadProxyChange,
   onSaveUpdateDownloadProxy,
@@ -1220,6 +1271,7 @@ function UpdateAvailableState({
   onConfirmUpdate: () => void;
   onClose: () => void;
   updateSource: string;
+  canInstallUpdate: boolean;
   updateDownloadProxy: string;
   onUpdateDownloadProxyChange: (proxy: string) => void;
   onSaveUpdateDownloadProxy: () => void;
@@ -1300,13 +1352,20 @@ function UpdateAvailableState({
 
           <div className="space-y-4">
             <div className="flex items-center justify-start gap-x-2">
-              <AntdButton type="primary" onClick={onConfirmUpdate}>
+              <AntdButton type="primary" onClick={onConfirmUpdate} disabled={!canInstallUpdate}>
                 {$at("Update Now")}
               </AntdButton>
               <AntdButton type="primary" onClick={onClose}>
                 {$at("Do it later")}
               </AntdButton>
             </div>
+            {!canInstallUpdate && (
+              <DeveloperModeRequiredNotice
+                description={$at(
+                  "Checking for updates is still available, but installing from a custom URL or an uploaded package needs developer mode. Switch to the github source, or turn on Developer Mode in Settings > Advanced.",
+                )}
+              />
+            )}
           </div>
 
           <p className="text-base font-semibold text-black dark:text-white">

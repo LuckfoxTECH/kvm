@@ -36,6 +36,8 @@ import UsbDrawerPanel from "@/layout/core/bar_bottom/UsbDrawerPanel";
 import NetworkSVG from "@assets/second/network.svg?react";
 import HdmiStatusPanel from "@/layout/core/bar_bottom/HdmiStatusPanel";
 import { useJsonRpc } from "@/hooks/useJsonRpc";
+import { isUsbUsable } from "@/hooks/usbState";
+import { hdmiStatus, usbStatus } from "@/hooks/connectionStatus";
 import { dark_bg2_style, selected_bt_bg } from "@/layout/theme_color";
 import { useThemeSettings } from "@routes/login_page/useLocalAuth";
 import VolumeControl from "@components/VolumeControl";
@@ -56,12 +58,15 @@ export default function BottomBarPC() {
   const tailScaleConnectionState = useVpnStore(state => state.tailScaleConnectionState);
   const zeroTierConnectionState = useVpnStore(state => state.zeroTierConnectionState);
   const tunnelEntries = useVpnStore(state => state.tunnelEntries);
+  const remoteColor = remoteIconColor(tailScaleConnectionState, zeroTierConnectionState, tunnelEntries);
   const usbState = useHidStore(state => state.usbState);
   // Emulation off means the gadget is deliberately stopped: the bar shows it in
   // the warning colour rather than as a healthy green link.
   const usbEmulationEnabled = useHidStore(state => state.usbEmulationEnabled);
-  const usbActive = usbEmulationEnabled && usbState === "configured";
+  const usbActive = usbEmulationEnabled && isUsbUsable(usbState);
+  const usb = usbStatus(usbState, usbEmulationEnabled);
   const hdmiState = useVideoStore(state => state.hdmiState);
+  const hdmi = hdmiStatus(hdmiState);
   const inputWidth = useVideoStore(state => state.inputWidth);
   const inputHeight = useVideoStore(state => state.inputHeight);
   const inputFps = useVideoStore(state => state.inputFps);
@@ -120,7 +125,7 @@ export default function BottomBarPC() {
             <BottomPopoverButton
               buttonIconNode={hdmiState === "ready" ? <Hdml2SVG fontSize={16} /> : <HdmlSVG fontSize={16} />}
               buttonText={$at("HDMI")}
-              style={{ color: hdmiState === "ready" ? "rgba(0, 205, 27, 1)" : "inherit" }}
+              style={{ color: hdmi.color }}
               align="left"
               panelContent={(
                 <HdmiStatusPanel
@@ -136,13 +141,7 @@ export default function BottomBarPC() {
             <BottomPopoverButton
               buttonIconNode={usbActive ? <Usb2SVG fontSize={16} /> : <UsbSVG fontSize={16} />}
               buttonText={$at("USB")}
-              style={{
-                color: !usbEmulationEnabled
-                  ? "rgba(250, 173, 20, 1)"
-                  : usbActive
-                    ? "rgba(0, 205, 27, 1)"
-                    : "inherit",
-              }}
+              style={{ color: usb.color }}
               align="left"
               panelContent={(
                 <UsbDrawerPanel
@@ -159,12 +158,10 @@ export default function BottomBarPC() {
 
             <BottomPopoverButton
               buttonIconNode={(
-                <NetworkSVG
-                  fontSize={16}
-                  style={{ color: remoteIconColor(tailScaleConnectionState, zeroTierConnectionState, tunnelEntries) }}
-                />
+                <NetworkSVG fontSize={16} />
               )}
               buttonText={$at("Remote")}
+              style={{ color: remoteColor }}
               align="left"
               panelContent={(
                 <RemoteStatusPanel

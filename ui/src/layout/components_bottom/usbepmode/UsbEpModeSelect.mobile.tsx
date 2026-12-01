@@ -4,6 +4,8 @@ import UsbSVG from "@assets/second/usb.svg?react";
 import Usb2SVG from "@assets/second/usb2.svg?react";
 
 import { useHidStore, useSettingsStore } from "@/hooks/stores";
+import { isUsbUsable } from "@/hooks/usbState";
+import { usbStatus } from "@/hooks/connectionStatus";
 import SharedFolders from "@/layout/components_side/SharedFolders";
 import { StatusPanel, StatusPanelRow } from "@/layout/core/bar_bottom/StatusPanel";
 import VolumeControl from "@components/VolumeControl";
@@ -18,7 +20,7 @@ interface UsbEpModeSelectMobileProps {
   audioMode: string;
   onUsbEpModeChange: (newMode: string) => void;
   onUsbConfigChange: (devices: UsbDeviceConfig) => void;
-  onAudioModeChange: (mode: string) => void;
+  onAudioModeChange: (mode: string, reloadPage?: boolean) => void;
 }
 
 // UsbEpModeSelectMobile is the phone sized USB drawer. It mirrors the desktop
@@ -48,7 +50,7 @@ export const UsbEpModeSelectMobile: React.FC<UsbEpModeSelectMobileProps> = ({
         audio: true,
         mtp: false,
       });
-      onAudioModeChange("usb");
+      onAudioModeChange("usb", false);
     } else if (newMode === "mtp") {
       onUsbConfigChange({
         ...usbDeviceConfig,
@@ -56,7 +58,7 @@ export const UsbEpModeSelectMobile: React.FC<UsbEpModeSelectMobileProps> = ({
         mtp: true,
       });
       if (audioMode !== "disabled") {
-        onAudioModeChange("disabled");
+        onAudioModeChange("disabled", false);
       }
     } else {
       onUsbConfigChange({
@@ -65,12 +67,13 @@ export const UsbEpModeSelectMobile: React.FC<UsbEpModeSelectMobileProps> = ({
         mtp: false,
       });
       if (audioMode !== "disabled") {
-        onAudioModeChange("disabled");
+        onAudioModeChange("disabled", false);
       }
     }
   };
 
-  const configured = usbState === "configured";
+  const usable = isUsbUsable(usbState);
+  const status = usbStatus(usbState, emulationEnabled);
   const modeOptions = USB_MODE_OPTIONS.filter(option => !forceHttp || option.value !== "uac");
 
   return (
@@ -78,25 +81,19 @@ export const UsbEpModeSelectMobile: React.FC<UsbEpModeSelectMobileProps> = ({
       <StatusPanel
         icon={
           !emulationEnabled ? (
-            <UsbSVG style={{ color: "rgba(250, 173, 20, 1)" }} />
-          ) : configured ? (
+            <UsbSVG />
+          ) : usable ? (
             <Usb2SVG />
           ) : (
             <UsbSVG />
           )
         }
         title={$at("USB")}
-        badge={
-          !emulationEnabled
-            ? { text: $at("Not started"), tone: "warn" }
-            : {
-                text: configured ? $at("Connected") : $at("Not Attached"),
-                tone: configured ? "ok" : "idle",
-              }
-        }
+        badge={{ text: $at(status.label), tone: status.tone }}
         minWidth={0}
       >
         <UsbFunctionsPanel
+          dim={loading}
           extended={
             <>
               {modeOptions.map(option => (

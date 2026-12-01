@@ -1,6 +1,7 @@
 import React from "react";
 
 import { dark_bd_style, dark_bg2_style } from "@/layout/theme_color";
+import { STATUS_COLORS } from "@/hooks/connectionStatus";
 import { useThemeSettings } from "@routes/login_page/useLocalAuth";
 
 export type StatusTone = "ok" | "warn" | "bad" | "idle";
@@ -22,15 +23,15 @@ export function StatusPanel({ icon, title, badge, minWidth = 240, children }: St
   const toneStyle = (tone: StatusTone): React.CSSProperties => {
     switch (tone) {
       case "ok":
-        return { background: "rgba(0,205,27,0.16)", color: isDark ? "#6ef07c" : "#1c8a2b" };
+        return { background: "rgba(0,205,27,0.16)", color: STATUS_COLORS.ok };
       case "warn":
-        return { background: "rgba(250,173,20,0.16)", color: isDark ? "#ffc957" : "#946200" };
+        return { background: "rgba(250,173,20,0.16)", color: STATUS_COLORS.warn };
       case "bad":
-        return { background: "rgba(255,77,79,0.16)", color: isDark ? "#ff8a8c" : "#c02022" };
+        return { background: "rgba(255,77,79,0.16)", color: STATUS_COLORS.bad };
       default:
         return {
           background: isDark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.06)",
-          color: isDark ? "rgba(255,255,255,0.55)" : "rgba(0,0,0,0.55)",
+          color: STATUS_COLORS.idle,
         };
     }
   };
@@ -44,7 +45,7 @@ export function StatusPanel({ icon, title, badge, minWidth = 240, children }: St
         className={`flex items-center gap-2 px-3 py-[7px] border-b ${dark_bd_style}`}
         style={{
           background: isDark ? "rgba(255,255,255,0.05)" : "rgba(0,0,0,0.03)",
-          color: isDark ? "rgba(255,255,255,0.9)" : "rgba(0,0,0,0.85)",
+          color: badge ? STATUS_COLORS[badge.tone] : (isDark ? "rgba(255,255,255,0.9)" : "rgba(0,0,0,0.85)"),
         }}
       >
         {icon && <span className="flex items-center">{icon}</span>}
@@ -74,12 +75,14 @@ export interface StatusPanelRowProps {
   label: React.ReactNode;
   value?: React.ReactNode;
   onClick?: () => void;
+  /** Brand mark shown before the state dot; stays full colour in every state. */
+  logo?: string;
   /** Render a small dot in front of the label. */
   dotColor?: string;
   dim?: boolean;
 }
 
-export function StatusPanelRow({ label, value, onClick, dotColor, dim }: StatusPanelRowProps) {
+export function StatusPanelRow({ label, value, onClick, logo, dotColor, dim }: StatusPanelRowProps) {
   const { isDark } = useThemeSettings();
   const [hover, setHover] = React.useState(false);
 
@@ -91,7 +94,7 @@ export function StatusPanelRow({ label, value, onClick, dotColor, dim }: StatusP
         background: onClick && hover
           ? (isDark ? "rgba(255,255,255,0.08)" : "rgba(0,0,0,0.04)")
           : "transparent",
-        color: isDark ? "rgba(255,255,255,0.85)" : "rgba(0,0,0,0.85)",
+        color: dotColor ?? (isDark ? "rgba(255,255,255,0.85)" : "rgba(0,0,0,0.85)"),
         fontSize: 12,
       }}
       onClick={onClick}
@@ -99,6 +102,30 @@ export function StatusPanelRow({ label, value, onClick, dotColor, dim }: StatusP
       onMouseLeave={() => setHover(false)}
     >
       <span className="flex items-center" style={{ opacity: dim ? 0.55 : 1 }}>
+        {logo && (
+          <span
+            style={{
+              marginRight: 6,
+              flex: "none",
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              width: 20,
+              height: 20,
+              borderRadius: 4,
+              // A light chip keeps dark marks (Tailscale) readable in the dark theme.
+              backgroundColor: "#fff",
+            }}
+          >
+            <img
+              src={logo}
+              alt=""
+              width={16}
+              height={16}
+              style={{ display: "block", objectFit: "contain" }}
+            />
+          </span>
+        )}
         {dotColor && (
           <span
             style={{

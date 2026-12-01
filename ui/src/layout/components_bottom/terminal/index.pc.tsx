@@ -9,7 +9,7 @@ import { useReactAt } from "i18n-auto-extractor/react";
 
 import TerminalKVM from "@/layout/components_bottom/terminal/TerminalKVM";
 import TerminalSerial from "@/layout/components_bottom/terminal/TerminalSerial";
-import { useRTCStore, useSerialStore, useUiStore } from "@/hooks/stores";
+import { useRTCStore, useSerialStore, useSettingsStore, useUiStore } from "@/hooks/stores";
 import {
   button_primary_color,
 
@@ -29,6 +29,10 @@ const IndexPc: React.FC = () => {
 
   const kvmTerminal = useRTCStore(state => state.kvmTerminal);
   const serialConsole = useRTCStore(state => state.serialConsole);
+  // The KVM terminal is a root shell on this device; the device only hands the
+  // channel out with developer mode on, so the tab reflects that instead of
+  // offering a console that cannot connect.
+  const developerMode = useSettingsStore(state => state.developerMode);
   const checkPater = (e: MouseEvent) => {
     if (selfRef.current && selfRef.current.contains(e.target as Node)) {
       return true;
@@ -64,6 +68,7 @@ const IndexPc: React.FC = () => {
   }, [terminalType]);
 
   const isKVMEnabled = kvmTerminal !== null;
+  const isKVMLocked = !developerMode;
   const isSerialEnabled = serialConsole !== null;
 
   // Indicator light: green only when the serial channel is up AND the backend
@@ -88,7 +93,7 @@ const IndexPc: React.FC = () => {
           <div
             className={clsx(`
               p-1 px-4  flex items-center gap-1 font-medium rounded-l   border  
-              ${isKVMEnabled ? "cursor-pointer" : "cursor-not-allowed"}
+              cursor-pointer
               relative -mr-[2px]
             `,
               activeTab === "1" ? `${button_primary_color} !text-white` : `bg-[transparent] ${dark_font_style}`,
@@ -96,14 +101,17 @@ const IndexPc: React.FC = () => {
             )
             }
             onClick={() => {
-              if (isKVMEnabled) {
-                setActiveTab("1");
-                setDisableKeyboardFocusTrap(true);
-              }
+              setActiveTab("1");
+              setDisableKeyboardFocusTrap(true);
             }}
           >
             {$at("KVM Terminal")}
-            {!isKVMEnabled && (
+            {isKVMLocked && (
+              <span className="text-xs text-red-500 font-normal">
+                {$at("Developer mode required")}
+              </span>
+            )}
+            {!isKVMLocked && !isKVMEnabled && (
               <span className="text-xs text-red-500 font-normal">
                 {$at("Not connected")}
               </span>
@@ -114,7 +122,7 @@ const IndexPc: React.FC = () => {
           <div
             className={clsx(`
               p-1 px-4  flex items-center gap-1 font-medium rounded-r   border  
-              ${isSerialEnabled ? "cursor-pointer" : "cursor-not-allowed"}
+              cursor-pointer
               relative -mr-[2px]
             `,
               activeTab === "2" ? `${button_primary_color} !text-white` : `bg-[transparent] ${dark_font_style}`,
@@ -122,10 +130,8 @@ const IndexPc: React.FC = () => {
             )
             }
             onClick={() => {
-              if (isSerialEnabled) {
-                setActiveTab("2");
-                setDisableKeyboardFocusTrap(true);
-              }
+              setActiveTab("2");
+              setDisableKeyboardFocusTrap(true);
             }}
           >
             <span title={serialDotTitle} className={serialDotClass} />
@@ -143,24 +149,47 @@ const IndexPc: React.FC = () => {
   };
 
   const renderContent = (type: "kvm" | "serial", dataChannel: RTCDataChannel | null) => {
+    if (type === "kvm" && isKVMLocked) {
+      return (
+        <div className="flex justify-center items-center h-[30vh] flex-col gap-4">
+          <Alert
+            message={$at("Developer mode is required")}
+            description={
+              $at(
+                "The KVM terminal runs a shell on this device. Turn on Developer Mode in Settings > Advanced to use it.",
+              )
+            }
+            type="warning"
+            showIcon
+            className="w-4/5"
+          />
+        </div>
+      );
+    }
+
     if (!dataChannel) {
+      const isKvm = type === "kvm";
       return (
         <div className="flex justify-center items-center h-[30vh] flex-col gap-4">
           <Empty
             image={Empty.PRESENTED_IMAGE_SIMPLE}
             description={
               <span className="text-gray-500">
-                  {type === "kvm" ? "KVM Terminal" : "Serial Console"} not connected
-                </span>
+                {isKvm ? "KVM Terminal" : "Serial Console"} not connected
+              </span>
             }
           />
           <Alert
-              message="Terminal is not ready."
-              description={`Please check ${type === "kvm" ? "KVM Terminal" : "Serial Console"} connection status.`}
-              type="warning"
-              showIcon
-              className="w-4/5"
-            />
+            message={$at(isKvm ? "KVM channel is not open" : "Serial channel is not open")}
+            description={$at(
+              isKvm
+                ? "The device opens the KVM channel only while Developer Mode is on. Turn on Developer Mode in Settings > Advanced, or check that the device connection is alive, then reopen the terminal."
+                : "The device did not open the serial channel. Check that the device connection is alive, then reopen the terminal.",
+            )}
+            type="warning"
+            showIcon
+            className="w-4/5"
+          />
         </div>
       );
     }
@@ -186,20 +215,24 @@ const IndexPc: React.FC = () => {
       label: (
         <div className={`
           inline-flex items-center border-2 border-gray-800 px-2.5 m-0
-          ${activeTab === "1" ? "text-black font-medium" : isKVMEnabled ? "text-gray-600" : "text-gray-300"}
-          ${isKVMEnabled ? "cursor-pointer" : "cursor-not-allowed"}
+          ${activeTab === "1" ? "text-black font-medium" : "text-gray-600"}
+          cursor-pointer
           rounded-l
         `}>
           {$at("KVM Terminal")}
-          {!isKVMEnabled && (
+          {!isKVMLocked && !isKVMEnabled && (
             <span className="text-xs text-red-500 font-normal ml-1">
               {$at("Not connected")}
+            </span>
+          )}
+          {isKVMLocked && (
+            <span className="text-xs text-red-500 font-normal ml-1">
+              {$at("Developer mode required")}
             </span>
           )}
         </div>
       ),
       children: renderContent("kvm", kvmTerminal),
-      disabled: !isKVMEnabled,
     },
     {
       key: "2",
@@ -217,15 +250,12 @@ const IndexPc: React.FC = () => {
         </div>
       ),
       children: renderContent("serial", serialConsole),
-      disabled: !isSerialEnabled,
     },
   ];
 
+  // Tabs always switch: a dead channel is a state to explain inside the panel,
+  // not a reason to trap the user on the tab they happened to open.
   const handleTabChange = (key: string) => {
-    const targetTab = tabItems.find(item => item.key === key);
-    if (targetTab?.disabled) {
-      return;
-    }
     setActiveTab(key);
   };
 

@@ -6,8 +6,16 @@ import { isMobile } from "react-device-detect";
 import { ConfirmDialog } from "@components/ConfirmDialog";
 import { SettingsPageHeader } from "@components/Settings/SettingsPageheader";
 import { TextAreaWithLabel } from "@components/TextArea";
+import { Button } from "@components/Button";
+import { PasswordField } from "@components/PasswordField";
+import { InputFieldWithLabel } from "@components/InputField";
 import { useSettingsStore } from "@/hooks/stores";
 import { useJsonRpc } from "@/hooks/useJsonRpc";
+import { bumpDevModeRevision } from "@/hooks/useDeviceStatusSync";
+import {
+  clearDevUnlockTicket, currentDevUnlockTicket, DEV_MODE_UNLOCK_REQUIRED,
+  storeDevUnlockTicket,
+} from "@/utils/devModeUnlock";
 import api from "@/api";
 import { isOnDevice } from "@/main";
 import notifications from "@/notifications";
@@ -32,6 +40,14 @@ export default function SettingsAdvanced() {
   const [mcpListening, setMcpListening] = useState(false);
   const [devModeEnabled, setDevModeEnabled] = useState(false);
   const [showApiKeyClearWarning, setShowApiKeyClearWarning] = useState(false);
+  const [devUnlockPending, setDevUnlockPending] = useState(false);
+  const [unlockPassword, setUnlockPassword] = useState("");
+  const [unlockCode, setUnlockCode] = useState("");
+  const [unlockError, setUnlockError] = useState<string | null>(null);
+  const [isUnlocking, setIsUnlocking] = useState(false);
+  // Requirements come from the device, not from a route loader: this panel is
+  // rendered inside the settings modal, which is not tied to one route.
+  const [totpEnabled, setTotpEnabled] = useState(false);
 
   const settings = useSettingsStore();
 
@@ -55,32 +71,168 @@ export default function SettingsAdvanced() {
 
     send("getDevModeState", {}, resp => {
       if ("error" in resp) return;
-      const state = resp.result as { enabled: boolean };
+      const state = resp.result as {
+        enabled: boolean;
+        requiresUnlock?: boolean;
+        totpEnabled?: boolean;
+      };
       setDevModeEnabled(Boolean(state?.enabled));
+      setTotpEnabled(Boolean(state?.totpEnabled));
       setDeveloperMode(Boolean(state?.enabled));
     });
   }, [send, setDeveloperMode]);
 
-  const handleDevModeToggle = useCallback(
-    (enabled: boolean) => {
-      send("setDevModeState", { enabled }, resp => {
+  // Once the switch is really on (for example, the ticket was still valid) the
+  // credential panel has nothing left to ask for.
+  useEffect(() => {
+    if (devModeEnabled) setDevUnlockPending(false);
+  }, [devModeEnabled]);
+
+  const applyDevModeEnabled = useCallback(
+    (unlockToken: string) => {
+      send("setDevModeState", { enabled: true, unlockToken }, resp => {
         if ("error" in resp) {
+          if (resp.error.code === DEV_MODE_UNLOCK_REQUIRED) {
+            clearDevUnlockTicket();
+            send("getDevModeState", {}, stateResp => {
+              if ("error" in stateResp) {
+                notifications.error(
+                  `Failed to read developer mode state: ${stateResp.error.data || "Unknown error"}`,
+                );
+                return;
+              }
+              const state = stateResp.result as { totpEnabled?: boolean };
+              setTotpEnabled(Boolean(state?.totpEnabled));
+              setUnlockPassword("");
+              setUnlockCode("");
+              setUnlockError(null);
+              setDevUnlockPending(true);
+            });
+            return;
+          }
           notifications.error(
-            `Failed to ${enabled ? "enable" : "disable"} developer mode: ${resp.error.data || "Unknown error"}`,
+            `Failed to enable developer mode: ${resp.error.data || "Unknown error"}`,
           );
           return;
         }
-        setDevModeEnabled(enabled);
-        setDeveloperMode(enabled);
+        bumpDevModeRevision();
+        setDevModeEnabled(true);
+        setDeveloperMode(true);
         notifications.success(
-          enabled
-            ? "Developer mode enabled: /debug/pprof and /metrics are now reachable"
-            : "Developer mode disabled: /debug/pprof and /metrics now return 404",
+          "Developer mode enabled: /debug/pprof and /metrics are now reachable",
         );
       });
     },
     [send, setDeveloperMode],
   );
+
+  const handleDevModeToggle = useCallback(
+    (enabled: boolean) => {
+      if (!enabled) {
+        // Turning it off is always allowed: it only takes capability away.
+        send("setDevModeState", { enabled: false, unlockToken: "" }, resp => {
+          if ("error" in resp) {
+            notifications.error(
+              `Failed to disable developer mode: ${resp.error.data || "Unknown error"}`,
+            );
+            return;
+          }
+          bumpDevModeRevision();
+          setDevModeEnabled(false);
+          setDeveloperMode(false);
+          notifications.success(
+            "Developer mode disabled: /debug/pprof and /metrics now return 404",
+          );
+        });
+        return;
+      }
+
+      // A ticket minted a few minutes ago still counts, so flipping the switch
+      // twice does not ask for the password twice.
+      const ticket = currentDevUnlockTicket();
+      if (ticket !== "") {
+        applyDevModeEnabled(ticket);
+        return;
+      }
+
+      // Ask the device what this unlock costs right now: the password may have
+      // been added or removed since the panel was opened.
+      send("getDevModeState", {}, resp => {
+        if ("error" in resp) {
+          notifications.error(
+            `Failed to read developer mode state: ${resp.error.data || "Unknown error"}`,
+          );
+          return;
+        }
+        const state = resp.result as {
+          requiresUnlock?: boolean;
+          totpEnabled?: boolean;
+        };
+        const needsCredentials = Boolean(state?.requiresUnlock);
+        setTotpEnabled(Boolean(state?.totpEnabled));
+
+        if (!needsCredentials) {
+          applyDevModeEnabled("");
+          return;
+        }
+
+        setUnlockPassword("");
+        setUnlockCode("");
+        setUnlockError(null);
+        setDevUnlockPending(true);
+      });
+    },
+    [applyDevModeEnabled, send, setDeveloperMode],
+  );
+
+  const submitDevUnlock = useCallback(async () => {
+    if (unlockPassword === "") {
+      setUnlockError($at("Please enter your password"));
+      return;
+    }
+    if (totpEnabled && unlockCode.trim() === "") {
+      setUnlockError($at("Enter the code from your authenticator app"));
+      return;
+    }
+
+    setIsUnlocking(true);
+    setUnlockError(null);
+    try {
+      const res = await api.POST("/auth/dev/unlock", {
+        password: unlockPassword,
+        ...(totpEnabled ? { code: unlockCode.trim() } : {}),
+      });
+      const data = await res.json().catch(() => ({}) as { error?: string });
+      if (!res.ok) {
+        setUnlockError($at(data?.error || "Failed to verify"));
+        return;
+      }
+      const ticket = String((data as { ticket?: string })?.ticket || "");
+      storeDevUnlockTicket(ticket, (data as { expiresAt?: string })?.expiresAt);
+      setDevUnlockPending(false);
+      setUnlockPassword("");
+      setUnlockCode("");
+      applyDevModeEnabled(ticket);
+    } catch (error) {
+      console.error(error);
+      setUnlockError($at("Failed to verify"));
+    } finally {
+      setIsUnlocking(false);
+    }
+  }, [
+    $at,
+    applyDevModeEnabled,
+    totpEnabled,
+    unlockCode,
+    unlockPassword,
+  ]);
+
+  const cancelDevUnlock = useCallback(() => {
+    setDevUnlockPending(false);
+    setUnlockPassword("");
+    setUnlockCode("");
+    setUnlockError(null);
+  }, []);
 
   const handleResetConfig = useCallback(() => {
     send("resetConfig", {}, resp => {
@@ -265,6 +417,68 @@ export default function SettingsAdvanced() {
     });
   }, [send, configContent]);
 
+  // Turning developer mode on swaps the whole settings page for the credential
+  // form, the same shape the access page uses for password changes: the unlock
+  // is a task, not a side note squeezed between two toggles.
+  if (devUnlockPending) {
+    return (
+      <div className="flex w-full flex-col items-start justify-start space-y-4 text-left">
+        <div>
+          <h2 className="text-lg font-semibold dark:text-white">
+            {$at("Enable Developer Mode")}
+          </h2>
+          <p className="text-sm text-slate-600 dark:text-[#ffffff]">
+            {$at(
+              "Enter your current password to enable developer mode. It opens a root shell on this device and the raw configuration editor.",
+            )}
+          </p>
+        </div>
+        <form
+          className="w-full max-w-lg space-y-4"
+          onSubmit={e => {
+            e.preventDefault();
+            if (!isUnlocking) void submitDevUnlock();
+          }}
+        >
+          <PasswordField
+            label={$at("Current Password")}
+            placeholder={$at("Enter your current password")}
+            value={unlockPassword}
+            onChange={e => setUnlockPassword(e.target.value)}
+            autoFocus
+          />
+          {totpEnabled && (
+            <InputFieldWithLabel
+              label={$at("Code or Recovery Code")}
+              placeholder={$at("6-digit code, or a recovery code")}
+              autoComplete="one-time-code"
+              value={unlockCode}
+              onChange={e => setUnlockCode(e.target.value)}
+            />
+          )}
+          <div className="flex gap-x-2">
+            <Button
+              type="submit"
+              size="SM"
+              theme="primary"
+              text={$at(isUnlocking ? "Verifying..." : "Enable Developer Mode")}
+              disabled={isUnlocking}
+            />
+            <Button
+              type="button"
+              size="SM"
+              theme="light"
+              text={$at("Cancel")}
+              onClick={cancelDevUnlock}
+              disabled={isUnlocking}
+            />
+          </div>
+          {unlockError && <p className="text-sm text-red-500">{unlockError}</p>}
+        </form>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
       <SettingsPageHeader
@@ -417,34 +631,41 @@ export default function SettingsAdvanced() {
           </AntdButton> 
         </SettingsItem>
 
-        <SettingsItem
-          title={$at("Edit Configuration")}
-          description={$at("Edit the raw configuration file directly")}
-        >
-          <AntdButton
-            type="primary"
-            className={`${isMobile?"w-full":""}`}
-            onClick={handleOpenConfigEditor}
+        {/* Editing the raw config bypasses every validation the UI performs, and
+            the reset button wipes the credentials too. Both stay hidden unless
+            developer mode is on, which itself costs a password + 2FA check. */}
+        {devModeEnabled && (
+          <SettingsItem
+            title={$at("Edit Configuration")}
+            description={$at("Edit the raw configuration file directly")}
           >
-            {$at("Edit")}
-          </AntdButton>
-        </SettingsItem>
+            <AntdButton
+              type="primary"
+              className={`${isMobile?"w-full":""}`}
+              onClick={handleOpenConfigEditor}
+            >
+              {$at("Edit")}
+            </AntdButton>
+          </SettingsItem>
+        )}
 
-        <SettingsItem
-          title={$at("Reset Configuration")}
-          description={$at("Reset configuration to default. This will log you out.Some configuration changes will take effect after restart system.")}
-        >
-          <AntdButton
-            type="primary"
-            className={`${isMobile?"w-full":""}`}
-            onClick={() => {
-              handleResetConfig();
-              window.location.reload();
-            }}
+        {devModeEnabled && (
+          <SettingsItem
+            title={$at("Reset Configuration")}
+            description={$at("Reset configuration to default. This will log you out.Some configuration changes will take effect after restart system.")}
           >
-            {$at("Reset Config")}
-          </AntdButton>
-        </SettingsItem>
+            <AntdButton
+              type="primary"
+              className={`${isMobile?"w-full":""}`}
+              onClick={() => {
+                handleResetConfig();
+                window.location.reload();
+              }}
+            >
+              {$at("Reset Config")}
+            </AntdButton>
+          </SettingsItem>
+        )}
       </div>
 
       <ConfirmDialog

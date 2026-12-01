@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +21,8 @@ import (
 
 type Session struct {
 	peerConnection *webrtc.PeerConnection
+	authSession    string
+	authRevoked    <-chan struct{}
 	VideoTrack     *webrtc.TrackLocalStaticSample
 	AudioTrack     *webrtc.TrackLocalStaticRTP
 	//AudioTrack               *webrtc.TrackLocalStaticSample
@@ -99,6 +102,8 @@ func (s *Session) finishHidMacro(task *hidMacroTask) {
 func (s *Session) isClosed() bool {
 	select {
 	case <-s.done:
+		return true
+	case <-s.authRevoked:
 		return true
 	default:
 		return false
@@ -196,10 +201,11 @@ func (s *Session) enqueueHidMessage(queueIndex int, msg hidQueueMessage) bool {
 }
 
 type SessionConfig struct {
-	ICEServers []string
-	LocalIP    string
-	ws         *websocket.Conn
-	Logger     *zerolog.Logger
+	ICEServers  []string
+	LocalIP     string
+	authSession string
+	ws          *websocket.Conn
+	Logger      *zerolog.Logger
 }
 
 const DefaultSTUN = "stun:stun.l.google.com:19302"
@@ -264,6 +270,13 @@ func (s *Session) ExchangeOffer(offerStr string) (string, error) {
 }
 
 func newSession(sessionConfig SessionConfig) (*Session, error) {
+	configLock.Lock()
+	revoked, authorized := localSessionRevocation(sessionConfig.authSession)
+	configLock.Unlock()
+	if !authorized {
+		return nil, errors.New("local authentication session expired")
+	}
+
 	webrtcSettingEngine := webrtc.SettingEngine{
 		LoggerFactory: logging.GetPionDefaultLoggerFactory(),
 	}
@@ -292,11 +305,17 @@ func newSession(sessionConfig SessionConfig) (*Session, error) {
 	}
 	session := &Session{
 		peerConnection: peerConnection,
+		authSession:    sessionConfig.authSession,
+		authRevoked:    revoked,
 		done:           make(chan struct{}),
 	}
 	session.initHidQueues()
 
 	peerConnection.OnDataChannel(func(d *webrtc.DataChannel) {
+		if session.isClosed() {
+			_ = d.Close()
+			return
+		}
 		scopedLogger.Info().Str("label", d.Label()).Uint16("id", *d.ID()).Msg("New DataChannel")
 		switch d.Label() {
 		case "hidrpc":
@@ -320,6 +339,15 @@ func newSession(sessionConfig SessionConfig) (*Session, error) {
 			session.DiskChannel = d
 			d.OnMessage(onDiskMessage)
 		case "terminal":
+			// The KVM terminal is a root shell on the device. Developer mode is the
+			// gate, and it is checked here as well so a client that never asked the
+			// UI cannot open one behind its back. The serial channel below is the
+			// attached machine's console, not this device, so it stays open.
+			if !devModeEnabled() {
+				scopedLogger.Warn().Msg("Rejected terminal data channel: developer mode is disabled")
+				_ = d.Close()
+				break
+			}
 			handleTerminalChannel(d)
 		case "serial":
 			handleSerialChannel(d)
@@ -426,6 +454,27 @@ func newSession(sessionConfig SessionConfig) (*Session, error) {
 			}
 		}
 	})
+
+	select {
+	case <-revoked:
+		session.closeSignals()
+		_ = peerConnection.Close()
+		return nil, errors.New("local authentication session expired")
+	default:
+	}
+	go func() {
+		select {
+		case <-revoked:
+			scopedLogger.Info().Msg("Authentication session revoked, closing RTC connection")
+			session.closeSignals()
+			// The signaling connection retains the old token as well.
+			if sessionConfig.ws != nil {
+				_ = sessionConfig.ws.CloseNow()
+			}
+			_ = peerConnection.Close()
+		case <-session.done:
+		}
+	}()
 	return session, nil
 }
 

@@ -64,13 +64,17 @@ var relativeMouseCombinedReportDesc = []byte{
 }
 
 func (u *UsbGadget) relMouseWriteHidFile(data []byte) error {
-	if !u.enabledDevices.RelativeMouse {
-		// Switched off, so /dev/hidg2 is absent by design rather than missing.
+	if u.activeInputMode() != inputModeRelativeMouse {
+		// Another pointer mode owns the single slot, so /dev/hidgN is absent by
+		// design rather than missing.
 		return ErrHIDDeviceNotConfigured
 	}
 	if u.relMouseHidFile == nil {
-		var err error
 		hidNodePath := u.HidgNodePath("relative_mouse")
+		if hidNodePath == "" {
+			return ErrHIDDeviceNotConfigured
+		}
+		var err error
 		u.relMouseHidFile, err = os.OpenFile(hidNodePath, os.O_RDWR, 0666)
 		if err != nil {
 

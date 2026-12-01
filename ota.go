@@ -134,7 +134,12 @@ var UpdateGiteeSystemZipUrls = []string{
 
 const cdnUpdateBaseURL = "https://cdn.picokvm.top/luckfox_picokvm_firmware/lastest/"
 
-var builtAppVersion = "0.1.4+dev"
+// r2UpdateBaseURL is the object storage mirror behind the r2 update source. The
+// source is a preset variant of custom: the operator picks the mirror, the URL
+// itself stays fixed.
+const r2UpdateBaseURL = "https://picokvm.top/luckfox_picokvm_firmware/lastest/"
+
+var builtAppVersion = "0.1.6+dev"
 
 var (
 	updateSource        = "github"
@@ -145,6 +150,7 @@ const (
 	updateSourceGithub = "github"
 	updateSourceGitee  = "gitee"
 	updateSourceCDN    = "cdn"
+	updateSourceR2     = "r2"
 	updateSourceCustom = "custom"
 	updateSourceLocal  = "local"
 	localPackageDir    = "/userdata/picokvm/ota_local_pkg"
@@ -153,9 +159,21 @@ const (
 // otaUploadMutex prevents concurrent uploads and updates
 var otaUploadMutex sync.Mutex
 
+// updateSourceIsOfficial reports whether the source ships signed packages from
+// the project's own release channels. Those installs are routine updates; the
+// custom URL and local upload paths accept arbitrary packages, so only they
+// require developer mode.
+func updateSourceIsOfficial(source string) bool {
+	switch source {
+	case updateSourceGithub, updateSourceGitee, updateSourceCDN, updateSourceR2:
+		return true
+	}
+	return false
+}
+
 func rpcSetUpdateSource(source string) error {
 	switch source {
-	case updateSourceGithub, updateSourceGitee, updateSourceCDN, updateSourceCustom, updateSourceLocal:
+	case updateSourceGithub, updateSourceGitee, updateSourceCDN, updateSourceR2, updateSourceCustom, updateSourceLocal:
 	default:
 		return fmt.Errorf("invalid update source: %s", source)
 	}
@@ -183,9 +201,12 @@ func GetLocalVersion() (systemVersion *semver.Version, appVersion *semver.Versio
 }
 
 func fetchUpdateMetadata(ctx context.Context, deviceId string) (*RemoteMetadata, error) {
-	if updateSource == updateSourceCDN || updateSource == updateSourceCustom {
+	if updateSource == updateSourceCDN || updateSource == updateSourceR2 || updateSource == updateSourceCustom {
 		baseURL := cdnUpdateBaseURL
-		if updateSource == updateSourceCustom {
+		switch updateSource {
+		case updateSourceR2:
+			baseURL = r2UpdateBaseURL
+		case updateSourceCustom:
 			if strings.TrimSpace(customUpdateBaseURL) == "" {
 				return nil, fmt.Errorf("custom update base URL is not set")
 			}

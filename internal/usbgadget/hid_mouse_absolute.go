@@ -104,13 +104,17 @@ func absHidReport(reportID byte, payload []byte) []byte {
 }
 
 func (u *UsbGadget) absMouseWriteHidFile(data []byte) error {
-	if !u.enabledDevices.AbsoluteMouse {
-		// Switched off, so /dev/hidg1 is absent by design rather than missing.
+	if u.activeInputMode() != inputModeAbsoluteMouse {
+		// Another pointer mode owns the single slot, so /dev/hidgN is absent by
+		// design rather than missing.
 		return ErrHIDDeviceNotConfigured
 	}
 	if u.absMouseHidFile == nil {
-		var err error
 		hidNodePath := u.HidgNodePath("absolute_mouse")
+		if hidNodePath == "" {
+			return ErrHIDDeviceNotConfigured
+		}
+		var err error
 		u.absMouseHidFile, err = os.OpenFile(hidNodePath, os.O_RDWR, 0666)
 		if err != nil {
 
@@ -135,7 +139,12 @@ func (u *UsbGadget) absMouseWriteHidFile(data []byte) error {
 		}
 	}
 
-	_, err := u.absMouseHidFile.Write(data)
+	// Same timeout guard as the keyboard and the other HID functions: a plain
+	// Write blocks in f_hidg_write forever once the function has been disabled
+	// (the kernel retries on a request nobody completes), and it does so while
+	// the caller holds hidLifecycle's read lock - which then starves every
+	// withHIDRebind and leaves the whole gadget unconfigurable.
+	_, err := u.writeWithTimeout(u.absMouseHidFile, data)
 	if err != nil {
 		u.logWithSuppression("absMouseWriteHidFile", 100, u.log, err, "failed to write to hidg1")
 		u.absMouseHidFile.Close()
@@ -200,9 +209,10 @@ func (u *UsbGadget) GetAbsMousePosition() (x, y int) {
 	return u.absMouseX, u.absMouseY
 }
 
-// HasAbsoluteMouse reports whether the absolute mouse HID function is enabled.
+// HasAbsoluteMouse reports whether the absolute mouse HID function is the one
+// actually registered. Only one pointer-like mode is registered at a time.
 func (u *UsbGadget) HasAbsoluteMouse() bool {
-	return u.enabledDevices.AbsoluteMouse
+	return u.activeInputMode() == inputModeAbsoluteMouse
 }
 
 func (u *UsbGadget) AbsMouseWheelReport(wheelY, wheelX int8) error {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"time"
@@ -401,6 +402,9 @@ func (u *UsbGadget) openKeyboardHidFileLocked(forceReopen bool) error {
 	}
 
 	hidNodePath := u.HidgNodePath("keyboard")
+	if hidNodePath == "" {
+		return ErrHIDDeviceNotConfigured
+	}
 	file, err := u.openWithTimeout(hidNodePath, os.O_RDWR, 0666, 3*time.Second)
 	if err != nil {
 		if isMissingHidNodeError(err) {
@@ -486,16 +490,25 @@ func (u *UsbGadget) keyboardWriteHidFileLocked(modifier byte, keys []byte) error
 
 	data := []byte{modifier, 0, keys[0], keys[1], keys[2], keys[3], keys[4], keys[5]}
 
+	return u.writeKeyboardReportLocked(data, false)
+}
+
+func (u *UsbGadget) writeKeyboardReportLocked(data []byte, keepOnTimeout bool) error {
 	if u.keyboardHidFile == nil {
 		if err := u.openKeyboardHidFileLocked(false); err != nil {
 			return err
 		}
 	}
 
-	_, err := u.writeWithTimeout(u.keyboardHidFile, data)
+	n, err := u.writeWithTimeout(u.keyboardHidFile, data)
+	if err == nil && n != len(data) {
+		err = io.ErrShortWrite
+	}
 	if err != nil {
 		u.logWithSuppression("keyboardWriteHidFile", 100, u.log, err, "failed to write to hidg0")
-		u.closeKeyboardHidFileLocked()
+		if !keepOnTimeout || !errors.Is(err, os.ErrDeadlineExceeded) {
+			u.closeKeyboardHidFileLocked()
+		}
 		return err
 	}
 	u.resetLogSuppressionCounter("keyboardWriteHidFile")
@@ -772,6 +785,39 @@ func (u *UsbGadget) KeypressReport(key byte, press bool) error {
 	}
 
 	return err
+}
+
+// WakeReport pushes a single empty report to the HID node so a resuming host sees
+// a transfer. It is independent of the host-state checks that guard ordinary
+// input, because it runs exactly while the host is asleep or resuming, where those
+// checks report stale values. The report carries no keys, so it cannot leave one
+// stuck: the host is only ever told "no key pressed".
+func (u *UsbGadget) WakeReport() error {
+	u.configLock.Lock()
+	defer u.configLock.Unlock()
+	u.hidLifecycle.RLock()
+	defer u.hidLifecycle.RUnlock()
+	u.keyboardLock.Lock()
+	defer u.keyboardLock.Unlock()
+
+	if !u.emulationEnabled || !u.enabledDevices.Keyboard {
+		return ErrHIDDeviceNotConfigured
+	}
+
+	err := u.writeKeyboardReportLocked(make([]byte, 8), true)
+	if err != nil {
+		if errors.Is(err, os.ErrDeadlineExceeded) || IsHIDTemporarilyUnavailableError(err) {
+			// The host is not reading the endpoint yet. The report went out with no
+			// keys in it, so there is nothing to release; reporting a failure here
+			// only turned a wake that worked into an RPC error.
+			return nil
+		}
+		return fmt.Errorf("write wake report: %w", err)
+	}
+
+	// The local state must not keep claiming keys the host was just told are up.
+	u.UpdateKeysDown(0, nil)
+	return nil
 }
 
 // KeypressKeepAlive re-arms the auto-release deadline for every held key.

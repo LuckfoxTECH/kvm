@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -361,8 +362,7 @@ var (
 )
 
 func frpcRunning() bool {
-	cmd := exec.Command("pgrep", "-x", "frpc")
-	return cmd.Run() == nil
+	return commRunning("frpc")
 }
 
 func rpcGetFrpcLog() (string, error) {
@@ -459,6 +459,189 @@ func rpcGetFrpcStatus() (FrpcStatus, error) {
 	return FrpcStatus{Running: frpcRunning()}, nil
 }
 
+type NpcStatus struct {
+	Running bool `json:"running"`
+}
+
+var (
+	npcLogPath     = "/tmp/npc.log"
+	npcLegacyPath  = "/usr/bin/npc/npc"
+	npcLogTailSize = 50
+)
+
+func npcRunning() bool {
+	return commRunning("npc")
+}
+
+// resolveNpcBinary prefers the managed (downloaded) binary, then the vendor path
+// shipped on the device image, and finally falls back to PATH lookup. The vendor
+// path is registered on the npc tool spec, so both the version manager and the
+// launcher agree on where the binary is.
+func resolveNpcBinary() string {
+	return resolveVpnToolBinary("npc", "npc")
+}
+
+func rpcGetNpcLog() (string, error) {
+	f, err := os.Open(npcLogPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", fmt.Errorf("npc log file not exist")
+		}
+		return "", err
+	}
+	defer f.Close()
+
+	lines := make([]string, 0, npcLogTailSize+10)
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		lines = append(lines, sc.Text())
+		if len(lines) > npcLogTailSize {
+			lines = lines[1:]
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return "", err
+	}
+
+	var buf []byte
+	for _, l := range lines {
+		buf = append(buf, l...)
+		buf = append(buf, '\n')
+	}
+	return string(buf), nil
+}
+
+func rpcGetNpcArgs() (string, error) {
+	return config.NpcArgs, nil
+}
+
+// splitNpcArgs splits a command line tail into argv, honouring single/double
+// quotes so pasted nps launch strings such as -launch="npc://...&k=v" stay whole.
+func splitNpcArgs(raw string) ([]string, error) {
+	var (
+		args    []string
+		current strings.Builder
+		quote   rune
+		escaped bool
+		hasArg  bool
+	)
+
+	for _, r := range raw {
+		switch {
+		case escaped:
+			// A backslash makes the next character literal, so a pasted
+			// `-launch=\"npc://...\"` keeps its quotes instead of opening a
+			// quoted section.
+			current.WriteRune(r)
+			escaped = false
+			hasArg = true
+		case r == '\\':
+			escaped = true
+		case quote != 0:
+			if r == quote {
+				quote = 0
+				continue
+			}
+			current.WriteRune(r)
+			hasArg = true
+		case r == '\'' || r == '"':
+			quote = r
+			hasArg = true
+		case r == ' ' || r == '\t' || r == '\n' || r == '\r':
+			if hasArg {
+				args = append(args, current.String())
+				current.Reset()
+				hasArg = false
+			}
+		default:
+			current.WriteRune(r)
+			hasArg = true
+		}
+	}
+	if quote != 0 {
+		return nil, fmt.Errorf("npc arguments contain an unterminated quote")
+	}
+	if hasArg {
+		args = append(args, current.String())
+	}
+
+	// Tolerate a pasted full command line: drop a leading npc executable path.
+	if len(args) > 0 && filepath.Base(args[0]) == "npc" {
+		args = args[1:]
+	}
+	if len(args) == 0 {
+		return nil, fmt.Errorf("npc arguments is empty")
+	}
+	return args, nil
+}
+
+// npcStartupProbe is how long a freshly started process has to stay alive before
+// the autostart flag is persisted. A wrong command line makes npc exit at once,
+// and remembering that as "enabled" would retry the same bad config on every boot.
+const npcStartupProbe = 2 * time.Second
+
+func rpcStartNpc(args string) error {
+	if npcRunning() {
+		_ = exec.Command("pkill", "-x", "npc").Run()
+	}
+
+	npcArgs, err := splitNpcArgs(args)
+	if err != nil {
+		return err
+	}
+
+	logFile, err := os.OpenFile(npcLogPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	if err != nil {
+		return err
+	}
+	defer logFile.Close()
+
+	npcBinary := resolveNpcBinary()
+	cmd := exec.Command(npcBinary, npcArgs...)
+	// npc resolves its `conf` directory against the working directory, and the
+	// image keeps the binary inside its own directory, so run it from there.
+	if dir := filepath.Dir(npcBinary); dir != "." && dir != "" {
+		cmd.Dir = dir
+	}
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start npc failed: %w", err)
+	}
+
+	time.Sleep(npcStartupProbe)
+	if !npcRunning() {
+		logTail, _ := rpcGetNpcLog()
+		return fmt.Errorf("npc exited right after start: %s", strings.TrimSpace(logTail))
+	}
+
+	config.NpcAutoStart = true
+	config.NpcArgs = args
+	if err := SaveConfig(); err != nil {
+		return fmt.Errorf("failed to save config: %w", err)
+	}
+	return nil
+}
+
+func rpcStopNpc() error {
+	if npcRunning() {
+		if err := exec.Command("pkill", "-x", "npc").Run(); err != nil {
+			return fmt.Errorf("failed to stop npc: %w", err)
+		}
+	}
+
+	config.NpcAutoStart = false
+	if err := SaveConfig(); err != nil {
+		return fmt.Errorf("failed to save config: %w", err)
+	}
+	return nil
+}
+
+func rpcGetNpcStatus() (NpcStatus, error) {
+	return NpcStatus{Running: npcRunning()}, nil
+}
+
 type CloudflaredStatus struct {
 	Running bool `json:"running"`
 }
@@ -466,8 +649,7 @@ type CloudflaredStatus struct {
 func cloudflaredRunning() bool {
 	// Only treat long-running tunnel process as running.
 	// This avoids false positives from short-lived version checks like `cloudflared -v`.
-	cmd := exec.Command("pgrep", "-f", `cloudflared.*tunnel.*run`)
-	return cmd.Run() == nil
+	return scanProc().hasCmdline("cloudflared", "cloudflared", "tunnel", "run")
 }
 
 var (
@@ -555,18 +737,20 @@ type EasytierStatus struct {
 }
 
 type EasytierConfig struct {
-	Name   string `json:"name"`
-	Secret string `json:"secret"`
-	Node   string `json:"node"`
+	ConfigMode string `json:"config_mode"`
+	Name       string `json:"name"`
+	Secret     string `json:"secret"`
+	Node       string `json:"node"`
+	ConfigFile string `json:"config_file"`
 }
 
 var (
-	easytierLogPath = "/tmp/easytier.log"
+	easytierLogPath        = "/tmp/easytier.log"
+	easytierConfigFilePath = "/userdata/easytier/config.toml"
 )
 
 func easytierRunning() bool {
-	cmd := exec.Command("pgrep", "-x", "easytier-core")
-	return cmd.Run() == nil
+	return commRunning("easytier-core")
 }
 
 func rpcGetEasyTierLog() (string, error) {
@@ -614,16 +798,54 @@ func rpcGetEasyTierConfig() (EasytierConfig, error) {
 	return config.EasytierConfig, nil
 }
 
-func rpcStartEasyTier(name, secret, node string) error {
+// buildEasyTierArgs builds the easytier-core arguments for the selected config
+// mode. In config file mode easytier-core ignores every other CLI flag, so the
+// file is the single source of truth; in params mode only the network name is
+// mandatory, the secret and the peer node are optional.
+func buildEasyTierArgs(configMode, name, secret, node, configFile string) ([]string, error) {
+	if configMode == "file" {
+		if configFile == "" {
+			return nil, fmt.Errorf("easytier config file is required in file mode")
+		}
+		if err := os.MkdirAll(filepath.Dir(easytierConfigFilePath), 0700); err != nil {
+			return nil, fmt.Errorf("failed to create easytier config dir: %w", err)
+		}
+		if err := os.WriteFile(easytierConfigFilePath, []byte(configFile), 0600); err != nil {
+			return nil, fmt.Errorf("failed to write easytier config file: %w", err)
+		}
+		return []string{"-c", easytierConfigFilePath}, nil
+	}
+
+	if name == "" {
+		return nil, fmt.Errorf("easytier network name is required in params mode")
+	}
+
+	// -d lets easytier pick a free address in the network subnet
+	args := []string{"-d", "--network-name", name}
+	if secret != "" {
+		args = append(args, "--network-secret", secret)
+	}
+	if node != "" {
+		args = append(args, "-p", node)
+	}
+	return args, nil
+}
+
+func rpcStartEasyTier(configMode, name, secret, node, configFile string) error {
 	if easytierRunning() {
 		_ = exec.Command("pkill", "-x", "easytier-core").Run()
 	}
 
-	if name == "" || secret == "" || node == "" {
-		return fmt.Errorf("easytier config is invalid")
+	if configMode == "" {
+		configMode = "params"
 	}
 
-	cmd := exec.Command(resolveVpnToolBinary("easytier", "easytier-core"), "-d", "--network-name", name, "--network-secret", secret, "-p", node)
+	args, err := buildEasyTierArgs(configMode, name, secret, node, configFile)
+	if err != nil {
+		return err
+	}
+
+	cmd := exec.Command(resolveVpnToolBinary("easytier", "easytier-core"), args...)
 	cmd.Stdout = nil
 	cmd.Stderr = nil
 	logFile, err := os.OpenFile(easytierLogPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
@@ -641,9 +863,11 @@ func rpcStartEasyTier(name, secret, node string) error {
 	} else {
 		config.EasytierAutoStart = true
 		config.EasytierConfig = EasytierConfig{
-			Name:   name,
-			Secret: secret,
-			Node:   node,
+			ConfigMode: configMode,
+			Name:       name,
+			Secret:     secret,
+			Node:       node,
+			ConfigFile: configFile,
 		}
 		if err := SaveConfig(); err != nil {
 			return fmt.Errorf("failed to save config: %w", err)
@@ -683,8 +907,7 @@ var (
 )
 
 func vntRunning() bool {
-	cmd := exec.Command("pgrep", "-x", "vnt-cli")
-	return cmd.Run() == nil
+	return commRunning("vnt-cli")
 }
 
 func rpcGetVntLog() (string, error) {
@@ -842,6 +1065,191 @@ func rpcGetVntStatus() (VntStatus, error) {
 	return VntStatus{Running: vntRunning()}, nil
 }
 
+// vnt2 (VNT 2.x) is managed as a separate tool: its own binaries, config file,
+// log, process name and RPC methods. Nothing here is shared with vnt1 above.
+const vnt2DefaultCtrlPort = 29871
+
+type Vnt2Status struct {
+	Running bool `json:"running"`
+}
+
+var (
+	vnt2LogPath        = "/tmp/vnt2.log"
+	vnt2ConfigFilePath = "/userdata/vnt2/vnt.toml"
+)
+
+func vnt2Running() bool {
+	return commRunning("vnt2_cli")
+}
+
+func readLogTail(path string, want int) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", fmt.Errorf("log file not exist: %s", path)
+		}
+		return "", err
+	}
+	defer f.Close()
+
+	lines := make([]string, 0, want+10)
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		lines = append(lines, sc.Text())
+		if len(lines) > want {
+			lines = lines[1:]
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return "", err
+	}
+
+	var buf []byte
+	for _, l := range lines {
+		buf = append(buf, l...)
+		buf = append(buf, '\n')
+	}
+	return string(buf), nil
+}
+
+func rpcGetVnt2Log() (string, error) {
+	return readLogTail(vnt2LogPath, 30)
+}
+
+func rpcGetVnt2Info() (string, error) {
+	port := config.Vnt2Config.effectiveCtrlPort()
+	if port <= 0 {
+		return "", fmt.Errorf("vnt2 control service is disabled, set a control port to use info")
+	}
+	cmd := exec.Command(
+		resolveVpnToolBinary("vnt2", "vnt2_ctrl"),
+		"--port", strconv.Itoa(port),
+		"info",
+	)
+	output, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("failed to get vnt2 info: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	return string(output), nil
+}
+
+func rpcGetVnt2Config() (Vnt2Config, error) {
+	return config.Vnt2Config, nil
+}
+
+func rpcGetVnt2ConfigFile() (string, error) {
+	return config.Vnt2Config.ConfigFile, nil
+}
+
+func buildVnt2Args(configMode, networkCode, deviceId, name, serverAddr, configFile, password, subLink string) ([]string, error) {
+	switch configMode {
+	case "file":
+		if configFile == "" {
+			return nil, fmt.Errorf("vnt2 config file is required in file mode")
+		}
+		_ = os.MkdirAll(filepath.Dir(vnt2ConfigFilePath), 0700)
+		if err := os.WriteFile(vnt2ConfigFilePath, []byte(configFile), 0600); err != nil {
+			return nil, fmt.Errorf("failed to write vnt2 config file: %w", err)
+		}
+		return []string{"--conf", vnt2ConfigFilePath}, nil
+	case "sub":
+		// The subscription link carries network code, password, server and the
+		// device identity issued by the dashboard, so --sub alone is all that is
+		// needed: overriding the identity here would disagree with the server.
+		if subLink == "" {
+			return nil, fmt.Errorf("vnt2 subscription link is required in subscription mode")
+		}
+		return []string{"--sub", subLink}, nil
+	default: // params
+		if networkCode == "" {
+			return nil, fmt.Errorf("vnt2 network code is required in params mode")
+		}
+		args := []string{"--network-code", networkCode}
+		if deviceId != "" {
+			args = append(args, "--device-id", deviceId)
+		}
+		if name != "" {
+			args = append(args, "--device-name", name)
+		}
+		if serverAddr != "" {
+			args = append(args, "--server", serverAddr)
+		}
+		if password != "" {
+			args = append(args, "--password", password)
+		}
+		// vnt2 has no --compressor flag; --compress enables LZ4.
+		args = append(args, "--compress")
+		return args, nil
+	}
+}
+
+func rpcStartVnt2(configMode, networkCode, deviceId, name, serverAddr, configFile, password, subLink string, ctrlPort int) error {
+	if ctrlPort < 0 || ctrlPort > 65535 {
+		return fmt.Errorf("invalid vnt2 control port: %d", ctrlPort)
+	}
+
+	if vnt2Running() {
+		_ = exec.Command("pkill", "-x", "vnt2_cli").Run()
+	}
+
+	args, err := buildVnt2Args(configMode, networkCode, deviceId, name, serverAddr, configFile, password, subLink)
+	if err != nil {
+		return err
+	}
+	args = append(args, "--ctrl-port", strconv.Itoa(ctrlPort))
+
+	cmd := exec.Command(resolveVpnToolBinary("vnt2", "vnt2_cli"), args...)
+	logFile, err := os.OpenFile(vnt2LogPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	if err != nil {
+		return fmt.Errorf("failed to open vnt2 log file: %w", err)
+	}
+	defer logFile.Close()
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start vnt2 failed: %w", err)
+	}
+
+	config.Vnt2AutoStart = true
+	config.Vnt2Config = Vnt2Config{
+		NetworkCode: networkCode,
+		DeviceId:    deviceId,
+		Name:        name,
+		ServerAddr:  serverAddr,
+		ConfigMode:  configMode,
+		ConfigFile:  configFile,
+		SubLink:     subLink,
+		Password:    password,
+		CtrlPort:    &ctrlPort,
+	}
+	if err := SaveConfig(); err != nil {
+		return fmt.Errorf("failed to save config: %w", err)
+	}
+
+	return nil
+}
+
+func rpcStopVnt2() error {
+	if vnt2Running() {
+		if err := exec.Command("pkill", "-x", "vnt2_cli").Run(); err != nil {
+			return fmt.Errorf("failed to stop vnt2: %w", err)
+		}
+	}
+
+	config.Vnt2AutoStart = false
+	if err := SaveConfig(); err != nil {
+		return fmt.Errorf("failed to save config: %w", err)
+	}
+	return nil
+}
+
+func rpcGetVnt2Status() (Vnt2Status, error) {
+	return Vnt2Status{Running: vnt2Running()}, nil
+}
+
 type WireguardStatus struct {
 	Running bool `json:"running"`
 }
@@ -852,8 +1260,8 @@ var (
 )
 
 func wireguardRunning() bool {
-	cmd := exec.Command("ip", "link", "show", "wg0")
-	return cmd.Run() == nil
+	_, err := os.Stat(wireguardInterfacePath)
+	return err == nil
 }
 
 func rpcGetWireguardLog() (string, error) {
@@ -994,8 +1402,14 @@ func initVPN() {
 			}
 		}
 
+		if config.NpcAutoStart && config.NpcArgs != "" {
+			if err := rpcStartNpc(config.NpcArgs); err != nil {
+				vpnLogger.Error().Err(err).Msg("Failed to auto start npc")
+			}
+		}
+
 		if config.EasytierAutoStart && config.EasytierConfig.Name != "" && config.EasytierConfig.Secret != "" && config.EasytierConfig.Node != "" {
-			if err := rpcStartEasyTier(config.EasytierConfig.Name, config.EasytierConfig.Secret, config.EasytierConfig.Node); err != nil {
+			if err := rpcStartEasyTier(config.EasytierConfig.ConfigMode, config.EasytierConfig.Name, config.EasytierConfig.Secret, config.EasytierConfig.Node, config.EasytierConfig.ConfigFile); err != nil {
 				vpnLogger.Error().Err(err).Msg("Failed to auto start easytier")
 			}
 		}
@@ -1008,6 +1422,24 @@ func initVPN() {
 			} else if config.VntConfig.Token != "" {
 				if err := rpcStartVnt("params", config.VntConfig.Token, config.VntConfig.DeviceId, config.VntConfig.Name, config.VntConfig.ServerAddr, "", config.VntConfig.Model, config.VntConfig.Password); err != nil {
 					vpnLogger.Error().Err(err).Msg("Failed to auto start vnt (params mode)")
+				}
+			}
+		}
+
+		if config.Vnt2AutoStart {
+			vnt2 := config.Vnt2Config
+			shouldStart := false
+			switch vnt2.ConfigMode {
+			case "file":
+				shouldStart = vnt2.ConfigFile != ""
+			case "sub":
+				shouldStart = vnt2.SubLink != ""
+			default:
+				shouldStart = vnt2.NetworkCode != ""
+			}
+			if shouldStart {
+				if err := rpcStartVnt2(vnt2.ConfigMode, vnt2.NetworkCode, vnt2.DeviceId, vnt2.Name, vnt2.ServerAddr, vnt2.ConfigFile, vnt2.Password, vnt2.SubLink, vnt2.effectiveCtrlPort()); err != nil {
+					vpnLogger.Error().Err(err).Msg("Failed to auto start vnt2")
 				}
 			}
 		}
@@ -1069,8 +1501,7 @@ var (
 )
 
 func netbirdRunning() bool {
-	cmd := exec.Command("pgrep", "-x", "netbird")
-	return cmd.Run() == nil
+	return commRunning("netbird")
 }
 
 func extractNetbirdSSOLoginURL(line string) string {
@@ -1227,15 +1658,6 @@ func parseNetbirdStatus(output string) (string, bool, string, string, string) {
 	return "unknown", false, "", "", unknownReason
 }
 
-func rpcGetNetbirdVersion() (string, error) {
-	cmd := exec.Command("netbird", "version")
-	output, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("failed to get netbird version: %w", err)
-	}
-	return strings.TrimSpace(string(output)), nil
-}
-
 func rpcInstallNetbird() error {
 	cmd := exec.Command("netbird", "service", "install")
 	output, err := cmd.CombinedOutput()
@@ -1334,11 +1756,6 @@ func rpcGetNetbirdStatus() (NetbirdStatus, error) {
 			status.State = "needs_auth"
 			status.SSOLoginURL = ssoLoginURL
 		}
-	}
-
-	version, err := rpcGetNetbirdVersion()
-	if err == nil {
-		status.Version = version
 	}
 
 	return status, nil
@@ -1449,7 +1866,6 @@ func rpcGetNetbirdUpLog() (NetbirdStatus, error) {
 		status.Connected = netbirdStatus.Connected
 		status.IP = netbirdStatus.IP
 		status.FQDN = netbirdStatus.FQDN
-		status.Version = netbirdStatus.Version
 		if status.SSOLoginURL == "" {
 			status.SSOLoginURL = netbirdStatus.SSOLoginURL
 		}
@@ -1490,4 +1906,155 @@ func rpcGetNetbirdStatusText() (string, error) {
 		return string(output), fmt.Errorf("failed to get netbird status: %w", err)
 	}
 	return string(output), nil
+}
+
+// Tunnel process detection
+//
+// Reading /proc/<pid>/comm costs about a millisecond, while fork+exec (pgrep, ip)
+// costs tens of milliseconds on this SoC and preempts the VENC capture thread,
+// which shows up as visible frame pacing jitter in the video stream.
+
+// wireguardInterfacePath answers "is wg0 up" without shelling out to `ip link`.
+var wireguardInterfacePath = "/sys/class/net/wg0"
+
+// procEntry is one live process as seen in a single procfs pass.
+type procEntry struct {
+	pid  string
+	comm string
+}
+
+// procSnapshot is the result of one /proc enumeration.
+type procSnapshot struct {
+	entries []procEntry
+}
+
+// scanProc enumerates every live process exactly once.
+func scanProc() procSnapshot {
+	dirEntries, err := os.ReadDir("/proc")
+	if err != nil {
+		return procSnapshot{}
+	}
+	snapshot := procSnapshot{entries: make([]procEntry, 0, len(dirEntries))}
+	for _, dirEntry := range dirEntries {
+		pid := dirEntry.Name()
+		if _, err := strconv.Atoi(pid); err != nil {
+			continue // skip non-numeric entries such as "self", "net", "sys"
+		}
+		data, err := os.ReadFile(filepath.Join("/proc", pid, "comm"))
+		if err != nil {
+			continue // the process exited between ReadDir and ReadFile
+		}
+		snapshot.entries = append(snapshot.entries, procEntry{
+			pid:  pid,
+			comm: strings.TrimSpace(string(data)),
+		})
+	}
+	return snapshot
+}
+
+// hasComm reports whether a live process uses the given kernel task name, which
+// is what `pgrep -x` matches against.
+func (s procSnapshot) hasComm(comm string) bool {
+	for _, entry := range s.entries {
+		if entry.comm == comm {
+			return true
+		}
+	}
+	return false
+}
+
+// hasCmdline is the fork-free equivalent of `pgrep -f`: it reports whether the
+// command line of a process whose task name starts with commPrefix contains all
+// tokens in order. An empty commPrefix matches every process.
+func (s procSnapshot) hasCmdline(commPrefix string, tokens ...string) bool {
+	for _, entry := range s.entries {
+		if commPrefix != "" && !strings.HasPrefix(entry.comm, commPrefix) {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join("/proc", entry.pid, "cmdline"))
+		if err != nil || len(data) == 0 {
+			continue // kernel threads and processes without an argv
+		}
+		if containsInOrder(strings.ReplaceAll(string(data), "\x00", " "), tokens) {
+			return true
+		}
+	}
+	return false
+}
+
+// containsInOrder reports whether every token appears in haystack, in the given
+// order and without overlapping.
+func containsInOrder(haystack string, tokens []string) bool {
+	offset := 0
+	for _, token := range tokens {
+		index := strings.Index(haystack[offset:], token)
+		if index < 0 {
+			return false
+		}
+		offset += index + len(token)
+	}
+	return true
+}
+
+// commRunning reports whether a process with the given task name is alive.
+// Prefer this over `pgrep -x`: it never forks.
+func commRunning(comm string) bool {
+	return scanProc().hasComm(comm)
+}
+
+// tunnelStates holds the running flag of every remote tunnel that reports
+// nothing more than "up or down".
+type tunnelStates struct {
+	wireguard   bool
+	easytier    bool
+	vnt         bool
+	vnt2        bool
+	frpc        bool
+	npc         bool
+	cloudflared bool
+	netbird     bool
+}
+
+// detectTunnelStates derives every flag-only tunnel status from a single procfs
+// pass, so a full refresh costs roughly one millisecond instead of eight forks.
+func detectTunnelStates() tunnelStates {
+	snapshot := scanProc()
+	_, wireguardErr := os.Stat(wireguardInterfacePath)
+	return tunnelStates{
+		wireguard:   wireguardErr == nil,
+		easytier:    snapshot.hasComm("easytier-core"),
+		vnt:         snapshot.hasComm("vnt-cli"),
+		vnt2:        snapshot.hasComm("vnt2_cli"),
+		frpc:        snapshot.hasComm("frpc"),
+		npc:         snapshot.hasComm("npc"),
+		cloudflared: snapshot.hasCmdline("cloudflared", "cloudflared", "tunnel", "run"),
+		netbird:     snapshot.hasComm("netbird"),
+	}
+}
+
+// TunnelStates is the aggregate status of every flag-only remote tunnel.
+type TunnelStates struct {
+	Wireguard   bool `json:"wireguard"`
+	Easytier    bool `json:"easytier"`
+	Vnt         bool `json:"vnt"`
+	Vnt2        bool `json:"vnt2"`
+	Frpc        bool `json:"frpc"`
+	Npc         bool `json:"npc"`
+	Cloudflared bool `json:"cloudflared"`
+	Netbird     bool `json:"netbird"`
+}
+
+// rpcGetTunnelStates answers every tunnel status in one round trip.
+func rpcGetTunnelStates() (TunnelStates, error) {
+	states := detectTunnelStates()
+	return TunnelStates{
+		Wireguard:   states.wireguard,
+		Easytier:    states.easytier,
+		Vnt:         states.vnt,
+		Vnt2:        states.vnt2,
+		Frpc:        states.frpc,
+		Npc:         states.npc,
+		Cloudflared: states.cloudflared,
+		Netbird:     states.netbird,
+	}, nil
 }

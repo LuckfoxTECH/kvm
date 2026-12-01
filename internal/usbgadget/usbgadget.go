@@ -18,6 +18,10 @@ import (
 type Devices struct {
 	AbsoluteMouse bool `json:"absolute_mouse"`
 	RelativeMouse bool `json:"relative_mouse"`
+	// AbsoluteTouch is the pen/touch HID. It used to ride along with
+	// AbsoluteMouse and is now a device of its own, because only one
+	// pointer-like device can be registered at a time.
+	AbsoluteTouch bool `json:"absolute_touch"`
 	Keyboard      bool `json:"keyboard"`
 	MassStorage   bool `json:"mass_storage"`
 	Mtp           bool `json:"mtp"`
@@ -39,7 +43,7 @@ type Config struct {
 
 var defaultUsbGadgetDevices = Devices{
 	AbsoluteMouse: true,
-	RelativeMouse: true,
+	RelativeMouse: false,
 	Keyboard:      true,
 	MassStorage:   true,
 }
@@ -57,6 +61,11 @@ type UsbGadget struct {
 
 	configMap    map[string]gadgetConfigItem
 	customConfig Config
+
+	// emulationEnabled mirrors the persisted intent. Configfs writes still happen
+	// while emulation is off, but nothing may attach the gadget to the controller
+	// then: that is exactly what the user turned off.
+	emulationEnabled bool
 
 	configLock sync.Mutex
 
@@ -116,12 +125,12 @@ const umtprdPath = "/usr/sbin/umtprd"
 
 var defaultLogger = logging.GetSubsystemLogger("usbgadget")
 
-// NewUsbGadget creates a new UsbGadget.
-func NewUsbGadget(name string, enabledDevices *Devices, config *Config, logger *zerolog.Logger) *UsbGadget {
-	return newUsbGadget(name, defaultGadgetConfig, enabledDevices, config, logger)
+// NewUsbGadget initializes the configuration with the user's attachment intent.
+func NewUsbGadget(name string, enabledDevices *Devices, config *Config, emulationEnabled bool, logger *zerolog.Logger) *UsbGadget {
+	return newUsbGadget(name, defaultGadgetConfig, enabledDevices, config, emulationEnabled, logger)
 }
 
-func newUsbGadget(name string, configMap map[string]gadgetConfigItem, enabledDevices *Devices, config *Config, logger *zerolog.Logger) *UsbGadget {
+func newUsbGadget(name string, configMap map[string]gadgetConfigItem, enabledDevices *Devices, config *Config, emulationEnabled bool, logger *zerolog.Logger) *UsbGadget {
 	if logger == nil {
 		logger = defaultLogger
 	}
@@ -142,6 +151,7 @@ func newUsbGadget(name string, configMap map[string]gadgetConfigItem, enabledDev
 		configC1Path:        path.Join(gadgetPath, name, "configs/c.1"),
 		configMap:           configMap,
 		customConfig:        *config,
+		emulationEnabled:    emulationEnabled,
 		configLock:          sync.Mutex{},
 		keyboardLock:        sync.Mutex{},
 		absMouseLock:        sync.Mutex{},
@@ -173,6 +183,12 @@ func newUsbGadget(name string, configMap map[string]gadgetConfigItem, enabledDev
 // InitError reports why the gadget could not be built, or nil when it was built.
 func (u *UsbGadget) InitError() error {
 	return u.initErr
+}
+
+func (u *UsbGadget) EmulationEnabled() bool {
+	u.configLock.Lock()
+	defer u.configLock.Unlock()
+	return u.emulationEnabled
 }
 
 // HasKeyboard reports whether the keyboard HID function is part of the current

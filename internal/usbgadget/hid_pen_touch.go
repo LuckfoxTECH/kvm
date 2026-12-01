@@ -224,15 +224,16 @@ func penTouchReport(reportID byte, payload []byte) []byte {
 }
 
 func (u *UsbGadget) penTouchWriteHidFile(data []byte) error {
-	if !u.enabledDevices.AbsoluteMouse {
-		// The pen/touch function rides with the absolute mouse one: it is part of the
-		// composition whenever the absolute pointer is, so switching the pointer off
-		// removes this node as well.
+	if u.activeInputMode() != inputModeAbsoluteTouch {
+		// Another pointer mode owns the single slot, so this node is absent.
 		return ErrHIDDeviceNotConfigured
 	}
 	if u.penTouchHidFile == nil {
-		var err error
 		hidNodePath := u.HidgNodePath("pen_touch")
+		if hidNodePath == "" {
+			return ErrHIDDeviceNotConfigured
+		}
+		var err error
 		u.penTouchHidFile, err = os.OpenFile(hidNodePath, os.O_RDWR, 0666)
 		if err != nil {
 			if isMissingHidNodeError(err) {
@@ -359,8 +360,8 @@ func (u *UsbGadget) TouchReport(contacts []TouchContact) error {
 }
 
 // HasPenTouch reports whether the pen/touch HID function is part of the gadget.
-// It follows the absolute mouse function, which is the one that carries the
-// pointer these collections drive.
+// Only one pointer-like mode is registered at a time, so this is true only while
+// the touch mode holds the slot.
 func (u *UsbGadget) HasPenTouch() bool {
-	return u.enabledDevices.AbsoluteMouse
+	return u.activeInputMode() == inputModeAbsoluteTouch
 }

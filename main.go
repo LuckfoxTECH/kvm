@@ -19,6 +19,7 @@ func Main() {
 	SyncConfigSD(true)
 	LoadConfig()
 	cleanupStaleLocalPackageOnStartup()
+	disableDevModeOnStartup()
 
 	if config.APIKey == "" {
 		key, err := generateAPIKey()

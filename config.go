@@ -89,18 +89,23 @@ func (m *KeyboardMacro) Validate() error {
 }
 
 type Config struct {
-	STUN                 string            `json:"stun"`
-	TurnServers          []TurnServer      `json:"turn_servers"`
-	JigglerEnabled       bool              `json:"jiggler_enabled"`
-	UpdateDownloadProxy  string            `json:"update_download_proxy"`
-	HashedPassword       string            `json:"hashed_password"`
-	LocalAuthToken       string            `json:"local_auth_token"`
-	LocalAuthMode        string            `json:"localAuthMode"` // TODO: fix it with migration
-	LocalLoopbackOnly    bool              `json:"local_loopback_only"`
-	UsbEnhancedDetection bool              `json:"usb_enhanced_detection"`
-	WakeOnLanDevices     []WakeOnLanDevice `json:"wake_on_lan_devices"`
-	KeyboardMacros       []KeyboardMacro   `json:"keyboard_macros"`
-	KeyboardLayout       string            `json:"keyboard_layout"`
+	STUN                 string       `json:"stun"`
+	TurnServers          []TurnServer `json:"turn_servers"`
+	JigglerEnabled       bool         `json:"jiggler_enabled"`
+	UpdateDownloadProxy  string       `json:"update_download_proxy"`
+	HashedPassword       string       `json:"hashed_password"`
+	LocalAuthToken       string       `json:"local_auth_token"`
+	LocalAuthMode        string       `json:"localAuthMode"` // TODO: fix it with migration
+	LocalLoopbackOnly    bool         `json:"local_loopback_only"`
+	UsbEnhancedDetection bool         `json:"usb_enhanced_detection"`
+	// UsbEmulationEnabled is the user's intent, not the observed state. configfs
+	// clears udc_name whenever an attach fails, so "no gadget attached" cannot
+	// tell a deliberate shutdown apart from a broken attach. The watchdog needs
+	// the intent to know which of the two it is looking at.
+	UsbEmulationEnabled bool              `json:"usb_emulation_enabled"`
+	WakeOnLanDevices    []WakeOnLanDevice `json:"wake_on_lan_devices"`
+	KeyboardMacros      []KeyboardMacro   `json:"keyboard_macros"`
+	KeyboardLayout      string            `json:"keyboard_layout"`
 	// KeyboardFormFactor is the physical key arrangement the on-screen keyboard
 	// mirrors: ANSI (US), ISO (Europe) or JIS (Japan). It is independent of
 	// KeyboardLayout, which selects the character mapping of a language.
@@ -126,6 +131,8 @@ type Config struct {
 	ZeroTierAutoStart          bool                   `json:"zerotier_autostart"`
 	FrpcAutoStart              bool                   `json:"frpc_autostart"`
 	FrpcToml                   string                 `json:"frpc_toml"`
+	NpcAutoStart               bool                   `json:"npc_autostart"`
+	NpcArgs                    string                 `json:"npc_args"`
 	CloudflaredAutoStart       bool                   `json:"cloudflared_autostart"`
 	CloudflaredToken           string                 `json:"cloudflared_token"`
 	IO0Status                  bool                   `json:"io0_status"`
@@ -139,6 +146,8 @@ type Config struct {
 	EasytierConfig             EasytierConfig         `json:"easytier_config"`
 	VntAutoStart               bool                   `json:"vnt_autostart"`
 	VntConfig                  VntConfig              `json:"vnt_config"`
+	Vnt2AutoStart              bool                   `json:"vnt2_autostart"`
+	Vnt2Config                 Vnt2Config             `json:"vnt2_config"`
 	WireguardAutoStart         bool                   `json:"wireguard_autostart"`
 	WireguardConfig            WireguardConfig        `json:"wireguard_config"`
 	NetbirdAutoStart           bool                   `json:"netbird_autostart"`
@@ -156,12 +165,22 @@ type Config struct {
 	// MobileVirtualMouse holds the mobile virtual mouse overlay layout so the
 	// widget positions survive reloads and are shared by every browser.
 	MobileVirtualMouse *MobileVirtualMouseConfig `json:"mobile_virtual_mouse,omitempty"`
+
+	// TotpEnabled turns the second factor on for local logins. TotpSecret is the
+	// base32 key the authenticator app holds, TotpLastStep is the highest time
+	// step already accepted (replay guard), and TotpRecoveryCodes holds the
+	// sha256 hashes of the single-use recovery codes. Only hashes are stored: a
+	// leaked config file must not hand out usable codes.
+	TotpEnabled       bool     `json:"totp_enabled"`
+	TotpSecret        string   `json:"totp_secret"`
+	TotpLastStep      int64    `json:"totp_last_step"`
+	TotpRecoveryCodes []string `json:"totp_recovery_codes"`
 }
 
 // MobileVirtualMouseConfig is the persisted virtual mouse overlay layout.
 type MobileVirtualMouseConfig struct {
-	Enabled bool    `json:"enabled"` // master switch: show the widgets at all
-	Speed   float64 `json:"speed"`   // joystick speed multiplier
+	Enabled bool                                `json:"enabled"` // master switch: show the widgets at all
+	Speed   float64                             `json:"speed"`   // joystick speed multiplier
 	Widgets map[string]MobileVirtualMouseWidget `json:"widgets"`
 }
 
@@ -224,6 +243,29 @@ type VntConfig struct {
 	Password   string `json:"password"`
 }
 
+// Vnt2Config is the config for vnt2 (vnt 2.x). It is completely separate from
+// VntConfig: the two tools never share state.
+type Vnt2Config struct {
+	NetworkCode string `json:"network_code"`
+	DeviceId    string `json:"device_id"`
+	Name        string `json:"name"`
+	ServerAddr  string `json:"server_addr"`
+	ConfigMode  string `json:"config_mode"` // "params" | "file" | "sub"
+	ConfigFile  string `json:"config_file"` // TOML text, not INI
+	SubLink     string `json:"sub_link"`    // server-issued subscription link, used by "sub" mode
+	Password    string `json:"password"`
+	// CtrlPort nil means never configured (fall back to vnt2DefaultCtrlPort),
+	// 0 means explicitly disabled so vnt2_ctrl has nothing to talk to.
+	CtrlPort *int `json:"ctrl_port,omitempty"`
+}
+
+func (c Vnt2Config) effectiveCtrlPort() int {
+	if c.CtrlPort == nil {
+		return vnt2DefaultCtrlPort
+	}
+	return *c.CtrlPort
+}
+
 type WireguardConfig struct {
 	NetworkName string `json:"network_name"`
 	ConfigFile  string `json:"config_file"`
@@ -253,6 +295,7 @@ var defaultConfig = &Config{
 	TLSMode:                  "",
 	ForceHpd:                 false,
 	UsbEnhancedDetection:     true,
+	UsbEmulationEnabled:      true,
 	UsbConfig: &usbgadget.Config{
 		VendorId:     "0x1d6b", // The Linux Foundation
 		ProductId:    "0x0104", // Multifunction Composite Gadget
@@ -262,7 +305,11 @@ var defaultConfig = &Config{
 	},
 	UsbDevices: &usbgadget.Devices{
 		AbsoluteMouse: true,
-		RelativeMouse: true,
+		// Only one pointer/touch mode is registered at a time, so enabling both
+		// by default would silently drop one of them. Absolute mouse is the
+		// default KVM pointer, touch stays off until it is asked for.
+		RelativeMouse: false,
+		AbsoluteTouch: false,
 		Keyboard:      true,
 		MassStorage:   true,
 		Audio:         false, // At any given time, only one of Audio and Mtp can be set to true
@@ -275,6 +322,7 @@ var defaultConfig = &Config{
 	TailScaleAutoStart:   false,
 	TailScaleXEdge:       false,
 	FrpcAutoStart:        false,
+	NpcAutoStart:         false,
 	CloudflaredAutoStart: false,
 	IO0Status:            false,
 	IO1Status:            false,
@@ -425,19 +473,42 @@ func runMigrations(raw json.RawMessage) (json.RawMessage, bool, error) {
 }
 
 func writeRawConfig(path string, raw json.RawMessage) error {
-	file, err := os.Create(path)
-	if err != nil {
-		return fmt.Errorf("failed to create config file: %w", err)
-	}
-	defer file.Close()
-
 	var indented bytes.Buffer
 	if err := json.Indent(&indented, raw, "", "  "); err != nil {
 		return fmt.Errorf("failed to indent config JSON: %w", err)
 	}
+	indented.WriteByte('\n')
+
+	// Keep the last good config intact until the new credentials are fully written.
+	file, err := os.CreateTemp(filepath.Dir(path), ".kvm_config-*")
+	if err != nil {
+		return fmt.Errorf("failed to create config file: %w", err)
+	}
+	defer file.Close()
+	defer os.Remove(file.Name())
 
 	if _, err := indented.WriteTo(file); err != nil {
 		return fmt.Errorf("failed to write config file: %w", err)
+	}
+	if err := file.Sync(); err != nil {
+		return fmt.Errorf("failed to sync config file: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("failed to close config file: %w", err)
+	}
+	if err := os.Rename(file.Name(), path); err != nil {
+		return fmt.Errorf("failed to replace config file: %w", err)
+	}
+
+	// Rename is the commit point; a later sync error must not roll memory back
+	// to credentials that no longer match the file.
+	dir, err := os.Open(filepath.Dir(path))
+	if err == nil {
+		err = dir.Sync()
+		dir.Close()
+	}
+	if err != nil {
+		logger.Warn().Err(err).Msg("failed to sync config directory")
 	}
 
 	return nil
@@ -500,8 +571,13 @@ func LoadConfig() {
 	}
 
 	if loadedConfig.UsbDevices == nil {
-		loadedConfig.UsbDevices = defaultConfig.UsbDevices
+		copied := *defaultConfig.UsbDevices
+		loadedConfig.UsbDevices = &copied
 	}
+	// Configs written before the pointer modes became exclusive carry every mode
+	// as enabled. Settle the choice once here so the value the UI reads back is
+	// the one the gadget actually registers.
+	usbgadget.NormalizeInputMode(loadedConfig.UsbDevices, &usbgadget.Devices{})
 
 	if loadedConfig.NetworkConfig == nil {
 		loadedConfig.NetworkConfig = defaultConfig.NetworkConfig
@@ -597,18 +673,20 @@ func SaveConfig() error {
 	configLock.Lock()
 	defer configLock.Unlock()
 
+	return saveConfigLocked()
+}
+
+// saveConfigLocked lets authentication verify, persist and consume credentials
+// under the same configLock. The caller must hold configLock.
+func saveConfigLocked() error {
 	logger.Trace().Str("path", configPath).Msg("Saving config")
 
-	file, err := os.Create(configPath)
+	raw, err := json.Marshal(config)
 	if err != nil {
-		return fmt.Errorf("failed to create config file: %w", err)
-	}
-	defer file.Close()
-
-	encoder := json.NewEncoder(file)
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(config); err != nil {
 		return fmt.Errorf("failed to encode config: %w", err)
+	}
+	if err := writeRawConfig(configPath, raw); err != nil {
+		return err
 	}
 
 	SyncConfigSD(false)

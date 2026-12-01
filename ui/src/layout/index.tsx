@@ -18,7 +18,7 @@ const deviceLoader = async () => {
   if (deviceRes.status === 401) return redirect("/login-local");
   if (deviceRes.ok) {
     const device = (await deviceRes.json()) as LocalDevice;
-    return { authMode: device.authMode };
+    return { authMode: device.authMode, totpEnabled: Boolean(device.totpEnabled) };
   }
 
   throw new Error("Error fetching device");

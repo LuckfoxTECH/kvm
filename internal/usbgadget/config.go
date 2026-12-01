@@ -2,6 +2,7 @@ package usbgadget
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -88,14 +89,44 @@ var defaultGadgetConfig = map[string]gadgetConfigItem{
 	},
 }
 
+// Input modes are mutually exclusive. dwc3 on this SoC exposes ep1in..ep9in,
+// but only five of them get enough TX FIFO depth to clear the Rockchip
+// maxpacket halving in dwc3_gadget_init_in_endpoint(), so a sixth IN endpoint
+// cannot be allocated at all: usb_ep_autoconfig() returns NULL for that
+// function, the composite bind fails with -ENODEV and every HID and storage
+// node disappears. Audio needs one of those five, so the pointer-like modes
+// have to take turns instead of piling up.
+const (
+	inputModeNone          = ""
+	inputModeAbsoluteMouse = "absolute_mouse"
+	inputModeRelativeMouse = "relative_mouse"
+	inputModeAbsoluteTouch = "pen_touch"
+)
+
+// activeInputMode returns the one pointer/touch mode that will actually be
+// registered. Absolute mouse wins by default because it is what a KVM screen
+// maps to; the others only take over when it is switched off.
+func (u *UsbGadget) activeInputMode() string {
+	switch {
+	case u.enabledDevices.AbsoluteMouse:
+		return inputModeAbsoluteMouse
+	case u.enabledDevices.RelativeMouse:
+		return inputModeRelativeMouse
+	case u.enabledDevices.AbsoluteTouch:
+		return inputModeAbsoluteTouch
+	default:
+		return inputModeNone
+	}
+}
+
 func (u *UsbGadget) isGadgetConfigItemEnabled(itemKey string) bool {
 	switch itemKey {
 	case "absolute_mouse":
-		return u.enabledDevices.AbsoluteMouse
+		return u.activeInputMode() == inputModeAbsoluteMouse
 	case "relative_mouse":
-		return u.enabledDevices.RelativeMouse
+		return u.activeInputMode() == inputModeRelativeMouse
 	case "pen_touch":
-		return u.enabledDevices.AbsoluteMouse
+		return u.activeInputMode() == inputModeAbsoluteTouch
 	case "keyboard":
 		return u.enabledDevices.Keyboard
 	case "mass_storage_base":
@@ -111,30 +142,31 @@ func (u *UsbGadget) isGadgetConfigItemEnabled(itemKey string) bool {
 	}
 }
 
-// hidFunctionOrder lists the HID functions in creation order. The kernel numbers
-// /dev/hidgN nodes by that order, not by the hid.usbN suffix in the function name,
-// so a disabled keyboard shifts both mouse nodes down by one.
+// HidgNodePath returns the /dev/hidgN node backing one HID function.
 //
-// pen_touch stays last: appending it keeps the existing keyboard/absolute_mouse/
-// relative_mouse at hidg0/hidg1/hidg2 when all of them are enabled.
-var hidFunctionOrder = []string{"keyboard", "absolute_mouse", "relative_mouse", "pen_touch"}
-
-// HidgNodePath returns the /dev/hidgN node backing one HID function. These paths
-// must not be hardcoded: as soon as a function is switched off the nodes are
-// renumbered, and an absolute-mouse report written to the relative-mouse node gets
-// decoded with a different report descriptor - which the host turns into stray
-// clicks and a cursor that only moves on one axis.
+// The number can be derived neither from the function name (hid.usbN) nor from
+// the creation order: the kernel hands the minor out from a global ida in
+// hidg_bind(), so once the gadget has been torn down and rebuilt the numbers
+// drift. Seeing "hidg0 hidg3" for a keyboard plus a relative mouse is normal.
+// Reading back the minor the kernel actually assigned is the only mapping that
+// survives a rebuild.
 func (u *UsbGadget) HidgNodePath(itemKey string) string {
-	index := 0
-	for _, key := range hidFunctionOrder {
-		if key == itemKey {
-			break
-		}
-		if u.isGadgetConfigItemEnabled(key) {
-			index++
-		}
+	item, ok := u.configMap[itemKey]
+	if !ok || item.device == "" {
+		return ""
 	}
-	return fmt.Sprintf("/dev/hidg%d", index)
+
+	// <gadget>/functions/hid.usbN/dev holds "<major>:<minor>". Before bind the
+	// minor is -1, which is reported as such and means the node does not exist.
+	content, err := os.ReadFile(path.Join(u.kvmGadgetPath, "functions", item.device, "dev"))
+	if err != nil {
+		return ""
+	}
+	_, minor, found := strings.Cut(strings.TrimSpace(string(content)), ":")
+	if !found || strings.HasPrefix(minor, "-") {
+		return ""
+	}
+	return path.Join("/dev", "hidg"+minor)
 }
 
 func (u *UsbGadget) loadGadgetConfig() {
@@ -163,6 +195,69 @@ func (u *UsbGadget) SetGadgetConfig(config *Config) {
 	u.loadGadgetConfig()
 }
 
+// DisableEmulation serializes shutdown with configuration and watchdog recovery.
+func (u *UsbGadget) DisableEmulation() error {
+	u.configLock.Lock()
+	defer u.configLock.Unlock()
+
+	u.emulationEnabled = false
+	return u.withHIDRebind(u.detachEmulation)
+}
+
+func (u *UsbGadget) detachEmulation() error {
+	u.stopMtpDaemon()
+	gadgetErr := u.UnbindUDC()
+	controllerErr := u.UnbindUDCToDWC3()
+	return errors.Join(gadgetErr, controllerErr)
+}
+
+// EnableEmulation attaches only after the entire configuration is ready.
+func (u *UsbGadget) EnableEmulation() error {
+	u.configLock.Lock()
+	defer u.configLock.Unlock()
+
+	u.emulationEnabled = true
+	if err := u.configureUsbGadget(true); err != nil {
+		u.emulationEnabled = false
+		// A failed configuration may already have restored an attachment.
+		// Do not leave that attachment running under a disabled intent.
+		if cleanupErr := u.withHIDRebind(u.detachEmulation); cleanupErr != nil {
+			return errors.Join(err, fmt.Errorf("failed to detach after enable failure: %w", cleanupErr))
+		}
+		return err
+	}
+	if err := u.OpenKeyboardHidFile(); err != nil {
+		u.log.Warn().Err(err).Msg("failed to reopen keyboard hid file after enable")
+	}
+	return nil
+}
+
+// NormalizeInputMode enforces the one-pointer-mode rule. A mode that was just
+// switched on wins over the ones that were already on, so moving the pointer
+// slot from one mode to another takes effect instead of the old mode winning on
+// priority alone and bouncing the switch back in the UI.
+func NormalizeInputMode(devices *Devices, previous *Devices) {
+	justEnabled := func(now, before bool) bool { return now && !before }
+
+	switch {
+	case justEnabled(devices.AbsoluteMouse, previous.AbsoluteMouse):
+		devices.RelativeMouse = false
+		devices.AbsoluteTouch = false
+	case justEnabled(devices.RelativeMouse, previous.RelativeMouse):
+		devices.AbsoluteMouse = false
+		devices.AbsoluteTouch = false
+	case justEnabled(devices.AbsoluteTouch, previous.AbsoluteTouch):
+		devices.AbsoluteMouse = false
+		devices.RelativeMouse = false
+	case devices.AbsoluteMouse:
+		// Nothing newly enabled: keep the highest-priority mode that is on.
+		devices.RelativeMouse = false
+		devices.AbsoluteTouch = false
+	case devices.RelativeMouse:
+		devices.AbsoluteTouch = false
+	}
+}
+
 func (u *UsbGadget) SetGadgetDevices(devices *Devices) {
 	u.configLock.Lock()
 	defer u.configLock.Unlock()
@@ -171,7 +266,13 @@ func (u *UsbGadget) SetGadgetDevices(devices *Devices) {
 		return // nothing to do
 	}
 
-	u.enabledDevices = *devices
+	next := *devices
+	// Settle the pointer-mode choice here as well as at the RPC boundary:
+	// configs written before the modes became exclusive carry every mode as
+	// enabled, and building the gadget from that would register a mode the UI
+	// does not show.
+	NormalizeInputMode(&next, &u.enabledDevices)
+	u.enabledDevices = next
 }
 
 // GetConfigPath returns the path to the config item.
@@ -223,43 +324,88 @@ func mountConfigFS(path string) error {
 	return nil
 }
 
+// mountFunctionFS rebuilds the functionfs instance behind the MTP function and
+// starts a daemon that writes its descriptors.
+//
+// A functionfs mount belongs to one gadget generation: unbinding the gadget
+// releases the descriptors, which makes umtprd drop ep0 and exit, while the
+// mount entry itself survives in /proc/mounts. Re-entering this path used to
+// skip the mount for that reason, start a daemon against a mount whose ffs_data
+// held no descriptors, and then the UDC write failed with -ENOTSUPP from
+// _ffs_func_bind(), which only looks at ffs->fs_descs_count. Remounting hands
+// back a fresh ffs_data so the descriptors get written again.
 func mountFunctionFS(path string) error {
-	err := os.MkdirAll("/dev/ffs-mtp", 0755)
-	if err != nil {
+	if err := os.MkdirAll(functionFSPath, 0755); err != nil {
 		return fmt.Errorf("failed to create mtp dev dir: %w", err)
 	}
-	mounted := false
-	if f, err := os.Open("/proc/mounts"); err == nil {
-		scanner := bufio.NewScanner(f)
-		for scanner.Scan() {
-			if strings.Contains(scanner.Text(), functionFSPath) {
-				mounted = true
-				break
-			}
-		}
-		f.Close()
-	}
 
-	if !mounted {
-		err := exec.Command("mount", "-t", "functionfs", "mtp", path).Run()
-		if err != nil {
-			return fmt.Errorf("failed to mount functionfs: %w", err)
+	// The daemon holds ep0 open, so it has to go before the umount.
+	stopUmtprd()
+
+	if isFunctionFSMounted() {
+		if err := exec.Command("umount", path).Run(); err != nil {
+			return fmt.Errorf("failed to unmount functionfs: %w", err)
 		}
 	}
 
-	umtprdRunning := false
-	if out, err := exec.Command("pgrep", "-x", "umtprd").Output(); err == nil && len(out) > 0 {
-		umtprdRunning = true
+	if err := exec.Command("mount", "-t", "functionfs", "mtp", path).Run(); err != nil {
+		return fmt.Errorf("failed to mount functionfs: %w", err)
 	}
 
-	if !umtprdRunning {
-		cmd := exec.Command("umtprd")
-		if err := cmd.Start(); err != nil {
-			return fmt.Errorf("failed to exec binary: %w", err)
-		}
+	umtprd := exec.Command(umtprdPath)
+	if err := umtprd.Start(); err != nil {
+		return fmt.Errorf("failed to exec binary: %w", err)
 	}
+	// Every configuration change restarts this daemon, so it has to be reaped:
+	// an unwaited child stays a zombie, and its name keeps matching pgrep, which
+	// leaves the next stopUmtprd() waiting on a process that is already dead.
+	go func() { _ = umtprd.Wait() }()
+
+	// Give the daemon a moment to open ep0 and write the descriptors; the UDC
+	// write that follows this change fails immediately otherwise.
+	time.Sleep(300 * time.Millisecond)
 
 	return nil
+}
+
+// isFunctionFSMounted reports whether a functionfs is currently mounted.
+func isFunctionFSMounted() bool {
+	f, err := os.Open("/proc/mounts")
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		if strings.Contains(scanner.Text(), functionFSPath) {
+			return true
+		}
+	}
+	return false
+}
+
+// stopUmtprd terminates the MTP daemon and waits for it to go away, so a
+// following umount does not race the process still holding ep0.
+func stopUmtprd() {
+	if !umtprdRunning() {
+		return
+	}
+
+	_ = exec.Command("killall", "umtprd").Run()
+
+	for i := 0; i < 20; i++ {
+		if !umtprdRunning() {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// umtprdRunning reports whether umtprd is alive.
+func umtprdRunning() bool {
+	out, err := exec.Command("pgrep", "-x", "umtprd").Output()
+	return err == nil && len(out) > 0
 }
 
 func (u *UsbGadget) Init() error {
@@ -289,6 +435,15 @@ func (u *UsbGadget) Init() error {
 			Interface("enabled_devices", u.enabledDevices).
 			Msg("USB gadget initialization FAILED")
 		return u.logError("unable to initialize USB stack", err)
+	}
+
+	// Configuring the gadget recreates the hidg nodes and drops the descriptors
+	// that pointed at the previous generation, so the keyboard has to be
+	// reacquired here rather than waiting for the next report to notice.
+	if u.emulationEnabled {
+		if err := u.OpenKeyboardHidFile(); err != nil {
+			u.log.Warn().Err(err).Msg("failed to open keyboard hid file after init")
+		}
 	}
 
 	return nil
@@ -348,6 +503,15 @@ func (u *UsbGadget) UpdateGadgetConfig() error {
 		return u.logError("unable to update gadget config", err)
 	}
 
+	// Same reason as in Init: the rebind recreated the hidg nodes, and nothing
+	// else reopens the keyboard on this path, so the input devices stayed dead
+	// after a config change that otherwise succeeded.
+	if u.emulationEnabled {
+		if err := u.OpenKeyboardHidFile(); err != nil {
+			u.log.Warn().Err(err).Msg("failed to reopen keyboard hid file after config update")
+		}
+	}
+
 	return nil
 }
 
@@ -357,7 +521,12 @@ func (u *UsbGadget) configureUsbGadget(resetUsb bool) error {
 		Msg("configuring USB gadget via transaction")
 
 	return u.withHIDRebind(func() error {
-		return u.WithTransaction(func() error {
+		u.stopMtpDaemon()
+		if err := u.ensureGadgetUnbound(); err != nil {
+			return err
+		}
+
+		err := u.WithTransaction(func() error {
 			u.log.Info().Msg("Transaction: Mounting configfs")
 			u.tx.MountConfigFS()
 
@@ -367,12 +536,67 @@ func (u *UsbGadget) configureUsbGadget(resetUsb bool) error {
 			u.log.Info().Msg("Transaction: Writing gadget configuration")
 			u.tx.WriteGadgetConfig()
 
-			if resetUsb {
-				u.log.Info().Msg("Transaction: Rebinding USB")
-				u.tx.RebindUsb(true)
-			}
 			return nil
 		})
+		if err == nil {
+			if !u.emulationEnabled {
+				return u.UnbindUDCToDWC3()
+			}
+
+			// The transaction only writes configuration. Controller registration
+			// and attachment happen afterwards, never against a half-written gadget.
+			if resetUsb {
+				if err := u.rebindUsb(true); err != nil {
+					return err
+				}
+			}
+			if err := u.ensureControllerBound(); err != nil {
+				return err
+			}
+
+			if attachErr := u.BindUDC(); attachErr != nil {
+				// Unlike a configuration failure, this can be recovered without
+				// claiming that an unfinished transaction succeeded.
+				u.log.Warn().Err(attachErr).Msg("configured gadget failed to attach, rebinding controller")
+				if rebindErr := u.rebindUsb(true); rebindErr != nil {
+					return fmt.Errorf("failed to rebind controller after attach failure: %w", rebindErr)
+				}
+				return u.BindUDC()
+			}
+			return nil
+		}
+
+		// A failed transaction leaves configfs half applied and can drop the
+		// controller's UDC registration entirely: later writes then fail with
+		// -ENODEV because usb_gadget_probe_driver() walks udc_list and no longer
+		// finds the controller, while /sys/class/udc entries linger from an
+		// earlier device_unregister. sysfs cannot tell those two states apart, so
+		// rebind the platform driver and attach again rather than inspecting it.
+		u.log.Warn().Err(err).Msg("gadget transaction failed, rebinding controller and re-attaching")
+
+		if !u.emulationEnabled {
+			// Nothing to re-attach while emulation is off, and rebinding the
+			// controller would put the device back on the bus. Surface the write
+			// failure on its own.
+			return err
+		}
+
+		if rebindErr := u.rebindUsb(true); rebindErr != nil {
+			u.log.Error().Err(rebindErr).Msg("failed to rebind controller after gadget transaction failure")
+			return err
+		}
+
+		if attachErr := u.BindUDC(); attachErr != nil {
+			u.log.Error().Err(attachErr).Msg("failed to re-attach gadget after controller rebind")
+			return err
+		}
+
+		// The device is back on the bus, but that says nothing about the
+		// configuration: the transaction failed before it finished writing
+		// properties, so reporting success here would claim a change the host
+		// never received.
+		u.log.Warn().Msg("gadget re-attached after a failed transaction, configuration was not applied")
+		return fmt.Errorf("gadget re-attach succeeded but the gadget transaction failed: %w", err)
 	})
 }
 

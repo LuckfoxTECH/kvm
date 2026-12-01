@@ -1,6 +1,7 @@
 package kvm
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"kvm/internal/mcp"
 	"kvm/internal/usbgadget"
 )
 
@@ -182,6 +184,7 @@ func initUsbGadget() {
 		"kvm",
 		config.UsbDevices,
 		config.UsbConfig,
+		config.UsbEmulationEnabled,
 		usbLogger,
 	)
 
@@ -216,6 +219,47 @@ func initUsbGadget() {
 
 	usbLogger.Info().Msgf("USB gadget initialized: %s", usbFingerprintText())
 	startUsbHeartbeat()
+	startUsbWatchdog()
+}
+
+// usbWatchdogInterval is how often the gadget attachment is re-checked. The
+// recovery it performs is a couple of sysfs writes, so a short interval is
+// cheap; waiting longer only leaves the host staring at a device that stopped
+// responding.
+const usbWatchdogInterval = 15 * time.Second
+
+// startUsbWatchdog re-attaches the gadget when it drops while the user wants it
+// on. Every attach path in this package can end with configfs holding a gadget
+// that has no udc_name, and nothing retries on its own: the host then keeps a
+// device that silently stopped answering until the gadget is rebuilt by hand.
+func startUsbWatchdog() {
+	go func() {
+		for {
+			time.Sleep(usbWatchdogInterval)
+			runUsbWatchdogTick()
+		}
+	}()
+}
+
+func runUsbWatchdogTick() {
+	currentGadget := gadget
+	if currentGadget == nil || !currentGadget.EmulationEnabled() {
+		return
+	}
+
+	bound, err := currentGadget.IsUDCBound()
+	if err != nil {
+		usbLogger.Warn().Err(err).Msg("USB watchdog: failed to read gadget attachment")
+		return
+	}
+	if bound {
+		return
+	}
+
+	usbLogger.Warn().Msg("USB watchdog: gadget is detached while emulation is enabled, re-attaching")
+	if err := currentGadget.RecoverUdcAttachment(); err != nil {
+		usbLogger.Error().Err(err).Msg("USB watchdog: failed to re-attach gadget")
+	}
 }
 
 func initSystemInfo() {
@@ -391,6 +435,10 @@ func usbFingerprintText() string {
 		nodes := make([]string, 0, 4)
 		for _, key := range []string{"keyboard", "absolute_mouse", "relative_mouse", "pen_touch"} {
 			path := gadget.HidgNodePath(key)
+			if path == "" {
+				nodes = append(nodes, key+"=<unbound>")
+				continue
+			}
 			if _, err := os.Stat(path); err != nil {
 				path += "(absent)"
 			}
@@ -603,20 +651,96 @@ func checkUSBState() {
 	}
 
 	usbLogger.Info().Str("from", prevState).Str("to", newState).Msg("USB state changed")
-	if newState != usbgadget.USBStateConfigured {
+	if newState == usbgadget.USBStateNotAttached || newState == usbgadget.USBStateUnknown {
 		// This is the moment the host stops seeing a usable device. The fingerprint
-		// is the only record left once the automatic rebuild has run.
+		// is the only record left once the automatic rebuild has run. "suspended" is
+		// deliberately excluded: the host parking the bus is a normal sleep, not a
+		// lost device, and the fingerprint dump would bury the real faults.
 		usbLogger.Warn().Msgf("USB left the configured state: %s", usbFingerprintText())
 	}
 	requestDisplayUpdate(true)
 	triggerUSBStateUpdate()
 }
 
+const (
+	// The link comes back in tens of milliseconds, so poll rather than sleep a fixed
+	// amount: the report is only deliverable once dwc3 reads the link as awake, and
+	// a write issued before that blocks until its deadline and is dropped.
+	usbWakeLinkPollInterval = 20 * time.Millisecond
+	usbWakeLinkTimeout      = 500 * time.Millisecond
+)
+
+// rpcSendUsbWakeupSignal wakes the host over USB: a remote wakeup resume signal
+// first, then a real keypress, because a resume alone does not power every
+// host's display back up. There is no retry: a host on its way into S3 may still
+// keep the link in U0 and refuse the resume, but the kernel already discards the
+// result of usb_gadget_wakeup(), so a second write learns nothing new and only
+// keeps the RPC dispatch blocked for another round of sleeps.
 func rpcSendUsbWakeupSignal() error {
-	err := os.WriteFile("/sys/class/udc/ffb00000.usb/srp", []byte("1"), 0644)
-	if err != nil {
-		return err
+	currentGadget := gadget
+	if currentGadget == nil {
+		return fmt.Errorf("USB gadget is not initialized")
 	}
+
+	// The cached state only refreshes on the checkUSBState() poll, so it can still
+	// say "not attached" for a host that has just come back, and dwc3 keeps the UDC
+	// at "configured" for the whole sleep. Neither reading identifies the one state
+	// this RPC exists for, so it deliberately sends unconditionally: the resume
+	// request and the report are harmless when nobody is listening, and gating on a
+	// stale reading dropped legitimate wakes.
+
+	// The wake report below is injected input. Without the lease it could land in
+	// the middle of a string typed by an MCP tool and scramble the text. A held
+	// lease must not block the wake itself though: it only means somebody is
+	// typing, and the report carries no keys.
+	release, leaseErr := mcp.AcquireInput(mcp.OwnerWeb, mcp.DefaultInputHold)
+	if leaseErr == nil {
+		defer release()
+	} else {
+		usbLogger.Debug().Err(leaseErr).Msg("wake sent without the input lease")
+	}
+
+	// There is no retry: a host on its way into S3 may still keep the link in U0
+	// and refuse the resume, but the kernel already discards the result of
+	// usb_gadget_wakeup(), so a second write learns nothing new and only keeps the
+	// RPC dispatch blocked for another round of sleeps.
+	wakeErr := currentGadget.WakeHost()
+	if wakeErr != nil {
+		// dwc3 discards the wakeup result, so this error says more about timing than
+		// about the host. The report below is independent of it and may still wake it.
+		usbLogger.Warn().Err(wakeErr).Msg("USB remote wakeup request failed, sending the wake report anyway")
+	}
+
+	// f_hid has no wakeup_on_write on this kernel, so nothing reconnects the resume
+	// with the transfer that follows it: waiting is the caller's job. Poll until the
+	// host has the link back in U0 instead of sleeping a fixed guess.
+	deadline := time.Now().Add(usbWakeLinkTimeout)
+	for currentGadget.HostLinkSuspended() && time.Now().Before(deadline) {
+		time.Sleep(usbWakeLinkPollInterval)
+	}
+
+	// Without the keyboard function there is no node to report on, and asking for
+	// one would fail the whole wake even though the resume already went out.
+	if !currentGadget.HasKeyboard() {
+		usbLogger.Info().Err(wakeErr).Msg("sent USB remote wakeup (keyboard function disabled, no wake report)")
+		return nil
+	}
+
+	if currentGadget.HostLinkSuspended() {
+		usbLogger.Info().Err(wakeErr).Msg("sent USB remote wakeup (link still suspended, wake report skipped)")
+		return nil
+	}
+
+	// An empty report, not a keypress: a key that is still down when the host
+	// resumes is a stuck key on the freshly woken machine, and the key-up after it
+	// cannot be delivered while the endpoint is still parked.
+	reportErr := currentGadget.WakeReport()
+	if reportErr != nil && !errors.Is(reportErr, usbgadget.ErrHIDDeviceNotConfigured) {
+		return fmt.Errorf("send USB wake report: %w", reportErr)
+	}
+	resetAutoReinitBrake()
+
+	usbLogger.Info().Err(wakeErr).Msg("sent USB remote wakeup and empty HID report")
 	return nil
 }
 
@@ -694,14 +818,18 @@ func rpcReinitializeUsbGadget() error {
 		}
 	}
 
-	// Close stale HID file descriptors before recreating the gadget.
-	gadget.ResetHIDFiles()
+	// Retire the old instance under its lifecycle lock. A queued watchdog task
+	// must not resurrect it after a replacement has been constructed.
+	if err := gadget.DisableEmulation(); err != nil {
+		return fmt.Errorf("failed to detach USB gadget before reinitialization: %w", err)
+	}
 
 	// Recreate the gadget instance similar to program restart
 	gadget = usbgadget.NewUsbGadget(
 		"kvm",
 		config.UsbDevices,
 		config.UsbConfig,
+		config.UsbEmulationEnabled,
 		usbLogger,
 	)
 
@@ -720,9 +848,11 @@ func rpcReinitializeUsbGadget() error {
 	})
 	gadget.SetOnHidDeviceMissing(onHidDeviceMissing)
 
-	// Reopen keyboard HID file
-	if err := gadget.OpenKeyboardHidFile(); err != nil {
-		usbLogger.Warn().Err(err).Msg("failed to open keyboard hid file after reinit")
+	// A deliberately detached gadget has no HID nodes to reopen.
+	if config.UsbEmulationEnabled {
+		if err := gadget.OpenKeyboardHidFile(); err != nil {
+			usbLogger.Warn().Err(err).Msg("failed to open keyboard hid file after reinit")
+		}
 	}
 
 	// Force a USB state update notification

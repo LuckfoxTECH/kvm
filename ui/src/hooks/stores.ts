@@ -355,7 +355,7 @@ export interface VideoState {
   clientHeight: number;
   setClientSize: (width: number, height: number) => void;
   setSize: (width: number, height: number) => void;
-  hdmiState: "ready" | "no_signal" | "no_lock" | "out_of_range" | "connecting";
+  hdmiState: "ready" | "no_signal" | "no_lock" | "out_of_range" | "connecting" | "unknown";
   setHdmiState: (state: {
     ready: boolean;
     error?: Extract<VideoState["hdmiState"], "no_signal" | "no_lock" | "out_of_range">;
@@ -389,7 +389,7 @@ export const useVideoStore = create<VideoState>(set => ({
   // Resolution
   setSize: (width, height) => set({ width, height }),
 
-  hdmiState: "connecting",
+  hdmiState: "unknown",
   inputWidth: 0,
   inputHeight: 0,
   inputFps: 0,
@@ -763,7 +763,19 @@ export interface HidState {
   isPasteModeEnabled: boolean;
   setPasteModeEnabled: (enabled: boolean) => void;
 
-  usbState: "configured" | "attached" | "not attached" | "suspended" | "addressed" | "default";
+  // Full list of UDC states rendered by usb_state_string() in the kernel, plus the
+  // unknown fallbacks the backend can emit. See hooks/usbState.ts.
+  usbState:
+    | "configured"
+    | "attached"
+    | "powered"
+    | "reconnecting"
+    | "unauthenticated"
+    | "not attached"
+    | "suspended"
+    | "addressed"
+    | "default"
+    | "unknown";
   setUsbState: (state: HidState["usbState"]) => void;
   
   isReinitializingGadget: boolean;
@@ -1082,13 +1094,27 @@ export interface LocalAuthModalState {
     | "updatePassword"
     | "creationSuccess"
     | "deleteSuccess"
-    | "updateSuccess";
+    | "updateSuccess"
+    | "totpEnable"
+    | "totpActivate"
+    | "totpRecoveryCodes"
+    | "totpDisable"
+    | "totpDisableSuccess";
   setModalView: (view: LocalAuthModalState["modalView"]) => void;
+  requestPending: boolean;
+  setRequestPending: (pending: boolean) => void;
+  recoveryCodes: string[];
+  setRecoveryCodes: (codes: string[]) => void;
 }
 
 export const useLocalAuthModalStore = create<LocalAuthModalState>(set => ({
   modalView: "createPassword",
   setModalView: view => set({ modalView: view }),
+  requestPending: false,
+  setRequestPending: requestPending => set({ requestPending }),
+  // Memory only: keep the one-time response across settings panel unmounts.
+  recoveryCodes: [],
+  setRecoveryCodes: recoveryCodes => set({ recoveryCodes }),
 }));
 
 export interface DeviceState {
@@ -1402,7 +1428,15 @@ export const useMacrosStore = create<MacrosState>((set, get) => ({
 // rest with nothing but `{ running: bool }`. Rather than mirror six
 // near-identical field triplets in this store, the flag-only tunnels share one
 // generic map that the Remote drawer refreshes while it is open.
-export type TunnelKey = "netbird" | "wireguard" | "easytier" | "vnt" | "frpc" | "cloudflared";
+export type TunnelKey =
+  | "netbird"
+  | "wireguard"
+  | "easytier"
+  | "vnt"
+  | "vnt2"
+  | "frpc"
+  | "npc"
+  | "cloudflared";
 
 export interface TunnelEntry {
   up: boolean;

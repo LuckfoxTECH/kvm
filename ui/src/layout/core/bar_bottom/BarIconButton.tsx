@@ -27,7 +27,14 @@ export default function BarIconButton({ icon, label, active, onClick, style }: B
         <div className="flex items-center justify-center pl-1.5 pr-1.5">{icon}</div>
         <span
           className="overflow-hidden whitespace-nowrap max-w-0 opacity-0 transition-all duration-200 ease-out group-hover:opacity-100 group-hover:max-w-[160px] group-hover:pr-2"
-          style={{ position: "relative", top: "1px" }}
+          style={
+            active
+              ? // Keep the name visible while its panel is open, the way the
+                // Shared Folders button does it; hovering should not be required
+                // to see which section the bar currently has expanded.
+                { position: "relative", top: "1px", maxWidth: 160, opacity: 1, paddingRight: 8 }
+              : { position: "relative", top: "1px" }
+          }
         >
           {label}
         </span>

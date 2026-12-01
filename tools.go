@@ -21,6 +21,7 @@ import (
 
 const vpnToolsRoot = "/userdata/vpn-tools"
 const vntPinnedVersion = "v1.2.16"
+const vnt2PinnedVersion = "v2.0.11"
 
 type vpnToolSpec struct {
 	Name          string
@@ -28,6 +29,20 @@ type vpnToolSpec struct {
 	Binaries      []string
 	VersionBinary string
 	VersionFlags  [][]string
+	// PinnedVersion limits the tool to a single release tag (empty = no limit).
+	PinnedVersion string
+	// AssetPrefix filters release assets by filename prefix (empty = no filter).
+	// vnt2 releases share the repo with Android/desktop artifacts, so this keeps
+	// vnt-jni-*.so and VNT.Desktop_*.exe out of the install asset list.
+	AssetPrefix string
+	// AssetMustContain filters release assets down to the ones usable by this tool,
+	// e.g. nps ships client and server packages side by side.
+	AssetMustContain []string
+	// VendorPaths lists fixed locations the device image may ship the binary at.
+	// They are checked after the managed install and before PATH, because a tool
+	// that needs files beside its binary (npc reads ./conf) lives in its own
+	// directory instead of on PATH.
+	VendorPaths []string
 }
 
 var vpnToolSpecs = map[string]vpnToolSpec{
@@ -37,6 +52,18 @@ var vpnToolSpecs = map[string]vpnToolSpec{
 		Binaries:      []string{"frpc"},
 		VersionBinary: "frpc",
 		VersionFlags:  [][]string{{"-v"}, {"--version"}, {"version"}},
+	},
+	"npc": {
+		Name:          "npc",
+		Repo:          "ehang-io/nps",
+		Binaries:      []string{"npc"},
+		VersionBinary: "npc",
+		VersionFlags:  [][]string{{"-version"}, {"--version"}, {"-v"}},
+		// nps releases contain both `*_client.tar.gz` (npc) and `*_server.tar.gz` (nps).
+		AssetMustContain: []string{"_client"},
+		// npc loads ./conf relative to its own directory, so the image ships it as
+		// /usr/bin/npc/npc rather than on PATH.
+		VendorPaths: []string{npcLegacyPath},
 	},
 	"easytier": {
 		Name:          "easytier",
@@ -51,6 +78,17 @@ var vpnToolSpecs = map[string]vpnToolSpec{
 		Binaries:      []string{"vnt-cli"},
 		VersionBinary: "vnt-cli",
 		VersionFlags:  [][]string{{}, {"--version"}, {"-V"}, {"version"}},
+		PinnedVersion: vntPinnedVersion,
+	},
+	"vnt2": {
+		Name:          "vnt2",
+		Repo:          "vnt-dev/vnt",
+		Binaries:      []string{"vnt2_cli", "vnt2_ctrl"},
+		VersionBinary: "vnt2_cli",
+		// No empty-args entry: running vnt2_cli bare tries to join a network.
+		VersionFlags:  [][]string{{"--version"}, {"-V"}},
+		PinnedVersion: vnt2PinnedVersion,
+		AssetPrefix:   "vnt2-",
 	},
 	"cloudflared": {
 		Name:          "cloudflared",
@@ -169,6 +207,33 @@ func archKeywords(archLabel string) []string {
 	}
 }
 
+func assetNameMatchesSpec(assetNameLower string, spec vpnToolSpec) bool {
+	for _, must := range spec.AssetMustContain {
+		if !strings.Contains(assetNameLower, strings.ToLower(must)) {
+			return false
+		}
+	}
+	return true
+}
+
+// assetArchPlausible rejects packages that look like a different arm variant,
+// because plain "arm" substring matching would pick arm_v5/arm_v6/arm64 packages
+// for an arm_v7 device and vice versa. Asset names use both "arm_v7" (nps) and
+// "armv7" (easytier), so every foreign variant is matched in both spellings.
+func assetArchPlausible(assetNameLower, archLabel string) bool {
+	foreign := map[string][]string{
+		"armv7": {"arm64", "arm_v5", "armv5", "arm_v6", "armv6"},
+		"armv6": {"arm64", "arm_v5", "armv5", "arm_v7", "armv7"},
+		"arm64": {"arm_v5", "armv5", "arm_v6", "armv6", "arm_v7", "armv7"},
+	}
+	for _, variant := range foreign[archLabel] {
+		if strings.Contains(assetNameLower, variant) {
+			return false
+		}
+	}
+	return true
+}
+
 func rpcGetVpnToolSystemInfo() (VpnToolSystemInfo, error) {
 	unameArch := runtime.GOARCH
 	if out, err := exec.Command("uname", "-m").Output(); err == nil {
@@ -227,10 +292,66 @@ func resolveVpnToolBinary(tool, defaultBinary string) string {
 	if _, err := os.Stat(managed); err == nil {
 		return managed
 	}
+	if vendor := findVendorBinary(spec, defaultBinary); vendor != "" {
+		return vendor
+	}
 	return defaultBinary
 }
 
+// findVendorBinary returns the first vendor path that holds the binary, allowing
+// tools baked into the image to be reported and started like managed installs.
+func findVendorBinary(spec vpnToolSpec, binaryName string) string {
+	for _, path := range spec.VendorPaths {
+		if filepath.Base(path) != binaryName {
+			continue
+		}
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+			return path
+		}
+	}
+	return ""
+}
+
+// vpnToolVersionMatches accepts both tag spellings: "v1.2.16" and "1.2.16".
+func vpnToolVersionMatches(tag, pinned string) bool {
+	tag = strings.TrimSpace(tag)
+	pinned = strings.TrimSpace(pinned)
+	if pinned == "" {
+		return true
+	}
+	return tag == pinned || tag == strings.TrimPrefix(pinned, "v")
+}
+
+// cmdVersionCache caches version probe results keyed by binary path, mtime, size
+// and flags. Probing forks a process per flag set, which is far too expensive to
+// repeat on every status query of a low-end SoC.
+var cmdVersionCache sync.Map // string -> string
+
 func detectCommandVersion(binaryPath string, flags [][]string) string {
+	cacheKey := ""
+	if info, err := os.Stat(binaryPath); err == nil {
+		var b strings.Builder
+		fmt.Fprintf(&b, "%s|%d|%d", binaryPath, info.ModTime().UnixNano(), info.Size())
+		for _, args := range flags {
+			fmt.Fprintf(&b, "|%s", strings.Join(args, " "))
+		}
+		cacheKey = b.String()
+		if cached, ok := cmdVersionCache.Load(cacheKey); ok {
+			if line, ok := cached.(string); ok {
+				return line
+			}
+		}
+	}
+
+	line := probeCommandVersion(binaryPath, flags)
+	if cacheKey != "" {
+		// Cache empty results too: a failing probe is the most expensive case.
+		cmdVersionCache.Store(cacheKey, line)
+	}
+	return line
+}
+
+func probeCommandVersion(binaryPath string, flags [][]string) string {
 	for _, args := range flags {
 		cmd := exec.Command(binaryPath, args...)
 		out, err := cmd.CombinedOutput()
@@ -465,6 +586,14 @@ func rpcGetVpnToolStatus(tool string) (VpnToolStatus, error) {
 			status.DetectedVersion = detectCommandVersion(versionLookedUp, spec.VersionFlags)
 		}
 	}
+	if !status.Installed {
+		// The image may ship the binary outside PATH; npc needs ./conf beside it.
+		if vendor := findVendorBinary(spec, versionBinary); vendor != "" {
+			status.Installed = true
+			status.Source = "system"
+			status.DetectedVersion = detectCommandVersion(vendor, spec.VersionFlags)
+		}
+	}
 	return status, nil
 }
 
@@ -514,11 +643,8 @@ func rpcListVpnToolReleases(tool string) ([]VpnToolRelease, error) {
 		if rel.Draft {
 			continue
 		}
-		if spec.Name == "vnt" {
-			tag := strings.TrimSpace(rel.TagName)
-			if tag != vntPinnedVersion && tag != strings.TrimPrefix(vntPinnedVersion, "v") {
-				continue
-			}
+		if spec.PinnedVersion != "" && !vpnToolVersionMatches(rel.TagName, spec.PinnedVersion) {
+			continue
 		}
 		releaseItem := VpnToolRelease{
 			TagName: strings.TrimSpace(rel.TagName),
@@ -526,6 +652,18 @@ func rpcListVpnToolReleases(tool string) ([]VpnToolRelease, error) {
 		}
 		for _, asset := range rel.Assets {
 			nameLower := strings.ToLower(strings.TrimSpace(asset.Name))
+			if !assetNameMatchesSpec(nameLower, spec) {
+				continue
+			}
+			if spec.AssetPrefix != "" {
+				if !strings.HasPrefix(nameLower, strings.ToLower(spec.AssetPrefix)) {
+					continue
+				}
+				// Signature files are not installable packages.
+				if strings.HasSuffix(nameLower, ".sha256") || strings.HasSuffix(nameLower, ".sig") || strings.HasSuffix(nameLower, ".asc") {
+					continue
+				}
+			}
 			isLinux := strings.Contains(nameLower, "linux")
 			archMatch := false
 			for _, kw := range keywords {
@@ -534,7 +672,7 @@ func rpcListVpnToolReleases(tool string) ([]VpnToolRelease, error) {
 					break
 				}
 			}
-			if !isLinux {
+			if !isLinux || !assetArchPlausible(nameLower, systemInfo.ArchLabel) {
 				archMatch = false
 			}
 			releaseItem.Assets = append(releaseItem.Assets, VpnToolReleaseAsset{
@@ -742,8 +880,8 @@ func rpcInstallVpnTool(tool, version, assetName, downloadURL string) error {
 	if version == "" {
 		return fmt.Errorf("version is required")
 	}
-	if spec.Name == "vnt" && version != vntPinnedVersion && version != strings.TrimPrefix(vntPinnedVersion, "v") {
-		return fmt.Errorf("vnt install is temporarily pinned to %s", vntPinnedVersion)
+	if spec.PinnedVersion != "" && !vpnToolVersionMatches(version, spec.PinnedVersion) {
+		return fmt.Errorf("%s install is temporarily pinned to %s", spec.Name, spec.PinnedVersion)
 	}
 	downloadURL = strings.TrimSpace(downloadURL)
 	if downloadURL == "" {

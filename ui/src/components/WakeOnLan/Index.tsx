@@ -6,6 +6,7 @@ import { Button } from "@components/Button";
 import { GridCard } from "@components/Card";
 import { SettingsPageHeader } from "@components/Settings/SettingsPageheader";
 import { useJsonRpc } from "@/hooks/useJsonRpc";
+import { useUsbWakeup } from "@/hooks/useUsbWakeup";
 import { useRTCStore, useUiStore } from "@/hooks/stores";
 import notifications from "@/notifications";
 
@@ -31,16 +32,7 @@ export default function WakeOnLanModal() {
     setDisableFocusTrap(false);
   }, [close, setDisableFocusTrap]);
 
-  const onSendUsbWakeupSignal = useCallback(() => {
-    send("sendUsbWakeupSignal", {}, resp => {
-      if ("error" in resp) {
-        notifications.error(
-          `Failed to send USB wakeup signal: ${resp.error.data || "Unknown error"}`,
-        );
-        return;
-      }
-    });
-  }, [send]);
+  const onSendUsbWakeupSignal = useUsbWakeup();
 
   const onSendMagicPacket = useCallback(
     (macAddress: string) => {

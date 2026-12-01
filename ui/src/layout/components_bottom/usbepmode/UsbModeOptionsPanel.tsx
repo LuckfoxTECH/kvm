@@ -4,6 +4,7 @@ import { CheckOutlined } from "@ant-design/icons";
 import { useThemeSettings } from "@routes/login_page/useLocalAuth";
 import { dark_bd_style } from "@/layout/theme_color";
 import { useSettingsStore } from "@/hooks/stores";
+import { useUsbDeviceConfigStore } from "@/hooks/usbDeviceConfig";
 import { USB_MODE_OPTIONS, UsbDeviceConfig } from "./usbModeOptions";
 
 export interface UsbModeOptionsPanelProps {
@@ -12,7 +13,7 @@ export interface UsbModeOptionsPanelProps {
   audioMode: string;
   onUsbEpModeChange: (newMode: string) => void;
   onUsbConfigChange: (devices: UsbDeviceConfig) => void;
-  onAudioModeChange: (mode: string) => void;
+  onAudioModeChange: (mode: string, reloadPage?: boolean) => void;
   style?: React.CSSProperties;
 }
 
@@ -30,8 +31,13 @@ export const UsbModeOptionsPanel: React.FC<UsbModeOptionsPanelProps> = ({
 }) => {
   const { isDark } = useThemeSettings();
   const forceHttp = useSettingsStore(state => state.forceHttp);
+  const loading = useUsbDeviceConfigStore(state => state.loading || !state.loaded);
 
+  // Passing reloadPage=false keeps this change from reloading the page: the
+  // setUsbDevices request above already rebuilds the gadget, and a reload here
+  // would race it and repaint the mode that change replaced.
   const handleUsbEpModeChange = async (newMode: string) => {
+    if (useUsbDeviceConfigStore.getState().loading || !useUsbDeviceConfigStore.getState().loaded) return;
     onUsbEpModeChange(newMode);
 
     if (newMode === "uac") {
@@ -40,7 +46,7 @@ export const UsbModeOptionsPanel: React.FC<UsbModeOptionsPanelProps> = ({
         audio: true,
         mtp: false,
       });
-      onAudioModeChange("usb");
+      onAudioModeChange("usb", false);
     } else if (newMode === "mtp") {
       onUsbConfigChange({
         ...usbDeviceConfig,
@@ -48,7 +54,7 @@ export const UsbModeOptionsPanel: React.FC<UsbModeOptionsPanelProps> = ({
         mtp: true,
       });
       if (audioMode !== "disabled") {
-        onAudioModeChange("disabled");
+        onAudioModeChange("disabled", false);
       }
     } else {
       onUsbConfigChange({
@@ -57,14 +63,15 @@ export const UsbModeOptionsPanel: React.FC<UsbModeOptionsPanelProps> = ({
         mtp: false,
       });
       if (audioMode !== "disabled") {
-        onAudioModeChange("disabled");
+        onAudioModeChange("disabled", false);
       }
     }
   };
 
   const optionItemStyle: React.CSSProperties = {
     padding: "7px 12px",
-    cursor: "pointer",
+    cursor: loading ? "not-allowed" : "pointer",
+    opacity: loading ? 0.5 : 1,
     backgroundColor: "transparent",
     color: isDark ? "rgba(255, 255, 255, 0.85)" : "rgba(0, 0, 0, 0.85)",
     display: "flex",
@@ -84,6 +91,7 @@ export const UsbModeOptionsPanel: React.FC<UsbModeOptionsPanelProps> = ({
             key={option.value}
             style={optionItemStyle}
             className={`border-b last:border-b-0 ${dark_bd_style}`}
+              aria-disabled={loading}
             onClick={() => handleUsbEpModeChange(option.value)}
             onMouseEnter={e => {
               e.currentTarget.style.backgroundColor = hoverColor;

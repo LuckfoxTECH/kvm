@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -99,7 +100,22 @@ func writeJSONRPCEvent(event string, params interface{}, session *Session) {
 	}
 }
 
-func DispatchRPCRequest(request JSONRPCRequest) (JSONRPCResponse, error) {
+func DispatchRPCRequest(request JSONRPCRequest, authSession string) (JSONRPCResponse, error) {
+	// RTC connections outlive their initial HTTP authentication.
+	configLock.Lock()
+	authorized := config.LocalAuthMode == "noPassword" || validLocalSession(authSession)
+	configLock.Unlock()
+	if !authorized {
+		return JSONRPCResponse{
+			JSONRPC: "2.0",
+			Error: map[string]interface{}{
+				"code":    -32004,
+				"message": "Unauthorized",
+			},
+			ID: request.ID,
+		}, nil
+	}
+
 	// A keyboard report from the Web UI is one writer among several: without the
 	// input lease it could land in the middle of a string typed by an MCP tool
 	// and scramble the text on the remote host. keypressReport is the same kind
@@ -131,12 +147,19 @@ func DispatchRPCRequest(request JSONRPCRequest) (JSONRPCResponse, error) {
 		}, nil
 	}
 
+	if handler.BindSession != nil {
+		handler.Func = handler.BindSession(authSession)
+	}
 	result, err := callRPCHandler(handler, request.Params)
 	if err != nil {
+		code := -32603
+		if errors.Is(err, errDeveloperModeLocked) {
+			code = -32003
+		}
 		return JSONRPCResponse{
 			JSONRPC: "2.0",
 			Error: map[string]interface{}{
-				"code":    -32603,
+				"code":    code,
 				"message": "Internal error",
 				"data":    err.Error(),
 			},
@@ -152,6 +175,10 @@ func DispatchRPCRequest(request JSONRPCRequest) (JSONRPCResponse, error) {
 }
 
 func onRPCMessage(message webrtc.DataChannelMessage, session *Session) {
+	if session.isClosed() {
+		return
+	}
+
 	var request JSONRPCRequest
 	err := json.Unmarshal(message.Data, &request)
 	if err != nil {
@@ -179,7 +206,7 @@ func onRPCMessage(message webrtc.DataChannelMessage, session *Session) {
 
 	scopedLogger.Trace().Msg("Received RPC request")
 
-	response, _ := DispatchRPCRequest(request)
+	response, _ := DispatchRPCRequest(request, session.authSession)
 
 	if isJSONRPCNotification(request) {
 		return
@@ -463,17 +490,39 @@ func rpcGetDefaultEDID() (string, error) {
 	return defaultEdidHex, nil
 }
 
+// The hdmi-to-csi bridge drivers expose their force_hpd module parameter under
+// their own module name. A board carries only one of the two bridges, so every
+// node that exists is written and none of them is treated as mandatory.
+var forceHpdNodes = []string{
+	"/sys/module/tc35874x/parameters/force_hpd",
+	"/sys/module/rk628_csi/parameters/force_hpd",
+}
+
 func rpcSetForceHpd(forceHpd bool) error {
 	forceHpdValue := 0
 	if forceHpd {
 		forceHpdValue = 1
 	}
 
-	forceHpdPath := "/sys/module/tc35874x/parameters/force_hpd"
-	err := os.WriteFile(forceHpdPath, []byte(fmt.Sprintf("%d\n", forceHpdValue)), 0644)
-	if err != nil {
-		logger.Error().Err(err).Bool("force_hpd", forceHpd).Msg("Failed to set force_hpd parameter")
-		return fmt.Errorf("failed to set force_hpd parameter: %w", err)
+	applied := 0
+	for _, node := range forceHpdNodes {
+		if _, err := os.Stat(node); err != nil {
+			continue
+		}
+
+		if err := os.WriteFile(node, []byte(fmt.Sprintf("%d\n", forceHpdValue)), 0644); err != nil {
+			logger.Error().Err(err).Bool("force_hpd", forceHpd).Str("node", node).
+				Msg("Failed to set force_hpd parameter")
+			continue
+		}
+
+		logger.Info().Str("node", node).Msg("force_hpd parameter applied")
+		applied++
+	}
+
+	if applied == 0 {
+		logger.Error().Bool("force_hpd", forceHpd).Msg("No force_hpd parameter found")
+		return errors.New("failed to set force_hpd parameter: no supported hdmi bridge driver found")
 	}
 
 	logger.Info().Bool("force_hpd", forceHpd).Msg("Force HPD setting applied")
@@ -487,25 +536,71 @@ func rpcSetForceHpd(forceHpd bool) error {
 }
 
 func rpcGetForceHpd() (bool, error) {
-	forceHpdPath := "/sys/module/tc35874x/parameters/force_hpd"
-	data, err := os.ReadFile(forceHpdPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return config.ForceHpd, nil
+	for _, node := range forceHpdNodes {
+		data, err := os.ReadFile(node)
+		if err != nil {
+			if !os.IsNotExist(err) {
+				logger.Warn().Err(err).Str("node", node).Msg("Failed to read force_hpd parameter")
+			}
+			continue
 		}
-		logger.Error().Err(err).Msg("Failed to read force_hpd parameter")
-		return config.ForceHpd, fmt.Errorf("failed to read force_hpd parameter: %w", err)
-	}
 
-	forceHpdValue := strings.TrimSpace(string(data))
-	if forceHpdValue == "1" {
-		return true, nil
-	} else if forceHpdValue == "0" {
-		return false, nil
-	} else {
-		logger.Warn().Str("force_hpd_value", forceHpdValue).Msg("Unexpected force_hpd value, using config value")
+		forceHpdValue := strings.TrimSpace(string(data))
+		switch forceHpdValue {
+		case "1":
+			return true, nil
+		case "0":
+			return false, nil
+		}
+
+		logger.Warn().Str("node", node).Str("force_hpd_value", forceHpdValue).
+			Msg("Unexpected force_hpd value, using config value")
 		return config.ForceHpd, nil
 	}
+
+	return config.ForceHpd, nil
+}
+
+// The hdmi-to-csi bridge drivers expose a write-only "replug" node that
+// emulates an unplug/plug cycle inside the driver: HPD is dropped, the stale
+// link state is thrown away and the phy/csi path is reprogrammed. Boards with
+// only one of the two bridges end up with exactly one match, and a board whose
+// driver predates the node matches nothing.
+var hdmiReplugNodes = []string{
+	"/sys/bus/i2c/devices/*/replug",
+	"/sys/kernel/debug/rk628/*/replug",
+}
+
+type HdmiReconnectResult struct {
+	Triggered int      `json:"triggered"`
+	Nodes     []string `json:"nodes"`
+}
+
+func rpcReconnectHdmi() (*HdmiReconnectResult, error) {
+	result := &HdmiReconnectResult{Nodes: []string{}}
+
+	for _, pattern := range hdmiReplugNodes {
+		matches, err := filepath.Glob(pattern)
+		if err != nil {
+			continue
+		}
+		for _, node := range matches {
+			if err := os.WriteFile(node, []byte("1"), 0644); err != nil {
+				logger.Warn().Err(err).Str("node", node).Msg("hdmi replug trigger failed")
+				continue
+			}
+
+			logger.Info().Str("node", node).Msg("hdmi replug triggered")
+			result.Nodes = append(result.Nodes, node)
+			result.Triggered++
+		}
+	}
+
+	if result.Triggered == 0 {
+		return result, errors.New("no hdmi replug node found, the hdmi bridge driver does not support it")
+	}
+
+	return result, nil
 }
 
 func rpcGetLocalUpdateStatus() (*LocalMetadata, error) {
@@ -564,6 +659,13 @@ func getSelfSignatureStatus() *SelfSignatureStatus {
 }
 
 func rpcTryUpdate() error {
+	// Installing an update writes to the system partitions. Official release
+	// channels stay open because they ship packages signed by the project; a
+	// custom URL or an uploaded package is arbitrary code, so it needs the same
+	// human check as opening a shell.
+	if !devModeEnabled() && !updateSourceIsOfficial(updateSource) {
+		return errors.New("developer mode is required to install updates from this source")
+	}
 	go func() {
 		err := TryUpdate(context.Background(), GetDeviceID())
 		if err != nil {
@@ -820,6 +922,12 @@ const (
 
 type DevModeState struct {
 	Enabled bool `json:"enabled"`
+	// RequiresUnlock tells the WebUI whether enabling the mode costs a
+	// password check. Without a local password the switch stays free.
+	RequiresUnlock bool `json:"requiresUnlock"`
+	// TotpEnabled lets the dialog ask for the second factor up front instead
+	// of failing the first attempt.
+	TotpEnabled bool `json:"totpEnabled"`
 }
 
 type SSHKeyState struct {
@@ -836,23 +944,53 @@ func rpcGetDevModeState() (DevModeState, error) {
 		devModeEnabled = true
 	}
 
+	configLock.Lock()
+	requiresUnlock := config.LocalAuthMode == "password"
+	totpEnabled := config.TotpEnabled
+	configLock.Unlock()
+
 	return DevModeState{
-		Enabled: devModeEnabled,
+		Enabled:        devModeEnabled,
+		RequiresUnlock: requiresUnlock,
+		TotpEnabled:    totpEnabled,
 	}, nil
 }
 
-func rpcSetDevModeState(enabled bool) error {
-	if enabled {
-		if err := os.WriteFile(devModeFile, []byte{}, 0644); err != nil {
-			return fmt.Errorf("error enabling dev mode: %w", err)
-		}
-		return nil
-	}
-
-	if err := os.Remove(devModeFile); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("error disabling dev mode: %w", err)
+// requireDevMode rejects the developer-only RPCs when the marker file is gone.
+// The WebUI hides these entries in that case; this check is what makes the
+// hiding a rule instead of a suggestion.
+func requireDevMode() error {
+	if !devModeEnabled() {
+		return errDeveloperModeDisabled
 	}
 	return nil
+}
+
+var errDeveloperModeDisabled = errors.New("developer mode is not enabled")
+
+func rpcSetDevModeState(enabled bool, unlockToken, authSession string) error {
+	configLock.Lock()
+	defer configLock.Unlock()
+
+	// Enabling is the dangerous direction: without password protection there is
+	// no credential to ask for, so the switch stays as open as the rest of the
+	// local API. Disabling only takes capability away and needs no ticket.
+	if enabled && config.LocalAuthMode == "password" && !devUnlockTicketValid(unlockToken, authSession) {
+		return errDeveloperModeLocked
+	}
+
+	if err := writeDevModeState(enabled); err != nil {
+		return fmt.Errorf("error setting dev mode: %w", err)
+	}
+	return nil
+}
+
+var errDeveloperModeLocked = errors.New("developer mode requires a password and two-factor verification")
+
+func bindDevModeSession(authSession string) interface{} {
+	return func(enabled bool, unlockToken string) error {
+		return rpcSetDevModeState(enabled, unlockToken, authSession)
+	}
 }
 
 func rpcGetSSHKeyState() (string, error) {
@@ -906,6 +1044,8 @@ func rpcSetTLSState(state TLSState) error {
 type RPCHandler struct {
 	Func   interface{}
 	Params []string
+	// BindSession supplies transport-authenticated identity, never client params.
+	BindSession func(string) interface{}
 }
 
 // call the handler but recover from a panic to ensure our RPC thread doesn't collapse on malformed calls
@@ -1068,29 +1208,83 @@ func rpcIsUpdatePending() (bool, error) {
 }
 
 func rpcGetUsbEmulationState() (bool, error) {
-	return gadget.IsUDCBound()
+	currentGadget := gadget
+	if currentGadget == nil {
+		return false, nil
+	}
+
+	bound, err := currentGadget.IsUDCBound()
+	if err != nil {
+		return false, err
+	}
+
+	// The intent alone is not enough: reporting it while the attach is broken
+	// would show a running switch over a device the host cannot see.
+	return currentGadget.EmulationEnabled() && bound, nil
+}
+
+// setUsbEmulationIntent persists what the user asked for. It is the only record
+// that can separate a deliberate shutdown from a broken attach later on, because
+// the gadget state in sysfs looks identical in both cases.
+func setUsbEmulationIntent(enabled bool) error {
+	ensureConfigLoaded()
+	if config.UsbEmulationEnabled == enabled {
+		return nil
+	}
+
+	previous := config.UsbEmulationEnabled
+	config.UsbEmulationEnabled = enabled
+	if err := SaveConfig(); err != nil {
+		config.UsbEmulationEnabled = previous
+		return fmt.Errorf("failed to save config: %w", err)
+	}
+
+	return nil
 }
 
 func rpcSetUsbEmulationState(enabled bool) error {
+	if gadget == nil {
+		return fmt.Errorf("USB gadget not initialized")
+	}
 	if !enabled {
-		return gadget.UnbindUDCToDWC3()
+		// The intent is recorded before the teardown: the watchdog reads it, and
+		// leaving it true while the controller is going down would let the
+		// watchdog re-bind the gadget right after the user asked for it off.
+		if err := setUsbEmulationIntent(false); err != nil {
+			return err
+		}
+
+		if err := gadget.DisableEmulation(); err != nil {
+			return fmt.Errorf("failed to disable USB emulation: %w", err)
+		}
+
+		checkUSBState()
+		writeJSONRPCEvent("usbEmulationState", false, currentSession)
+		return nil
 	}
 
-	// Recreate the gadget before the controller comes back. Devices went missing
-	// after a plain rebind because the host enumerated a gadget whose functions
-	// were only half alive; building a fresh instance first means the one
-	// enumeration the host sees already carries every function.
+	// Rebuild with the persisted intent. A disabled instance writes configuration
+	// without attaching; EnableEmulation then registers the controller and attaches.
 	if err := rpcReinitializeUsbGadget(); err != nil {
 		return fmt.Errorf("failed to reinitialize USB gadget before enabling emulation: %w", err)
 	}
 
-	// A full dwc3 unbind+bind rather than a bare bind: on the first enable after
-	// boot the driver is already bound, and binding it again fails with
-	// "no such device". The pair is idempotent.
-	if err := gadget.RebindUsb(true); err != nil {
-		return fmt.Errorf("failed to rebind USB controller: %w", err)
+	if !config.UsbEmulationEnabled {
+		if err := gadget.EnableEmulation(); err != nil {
+			return fmt.Errorf("failed to enable USB emulation: %w", err)
+		}
 	}
 
+	// Recorded only once the gadget is really attached, so a failed enable stays
+	// visible as "off" instead of leaving the switch on over a dead device.
+	if err := setUsbEmulationIntent(true); err != nil {
+		if disableErr := gadget.DisableEmulation(); disableErr != nil {
+			jsonRpcLogger.Error().Err(disableErr).Msg("failed to detach USB gadget after saving emulation intent failed")
+		}
+		return err
+	}
+	checkUSBState()
+	writeJSONRPCEvent("usbEmulationState", true, currentSession)
 	return nil
 }
 
@@ -1146,6 +1340,10 @@ func rpcSetWakeOnLanDevices(params SetWakeOnLanDevicesParams) error {
 }
 
 func rpcResetConfig() error {
+	if err := requireDevMode(); err != nil {
+		return err
+	}
+
 	loadedConfig := *defaultConfig
 	config = &loadedConfig
 	if err := SaveConfig(); err != nil {
@@ -1157,6 +1355,10 @@ func rpcResetConfig() error {
 }
 
 func rpcGetConfigRaw() (string, error) {
+	if err := requireDevMode(); err != nil {
+		return "", err
+	}
+
 	configLock.Lock()
 	defer configLock.Unlock()
 
@@ -1169,6 +1371,10 @@ func rpcGetConfigRaw() (string, error) {
 }
 
 func rpcSetConfigRaw(configStr string) error {
+	if err := requireDevMode(); err != nil {
+		return err
+	}
+
 	var newConfig Config
 	if err := json.Unmarshal([]byte(configStr), &newConfig); err != nil {
 		return fmt.Errorf("failed to unmarshal config: %w", err)
@@ -1553,6 +1759,15 @@ func updateUsbRelatedConfig() error {
 	return nil
 }
 
+// currentUsbDevices returns a copy of the live device set, or a zero value when
+// no config has been loaded yet.
+func currentUsbDevices() usbgadget.Devices {
+	if config.UsbDevices == nil {
+		return usbgadget.Devices{}
+	}
+	return *config.UsbDevices
+}
+
 func rpcSetUsbDevices(usbDevices usbgadget.Devices) error {
 	mediaState, _ := rpcGetVirtualMediaState()
 	if mediaState != nil && mediaState.Filename != "" {
@@ -1561,17 +1776,22 @@ func rpcSetUsbDevices(usbDevices usbgadget.Devices) error {
 			jsonRpcLogger.Error().Err(err).Msg("failed to unmount image")
 		}
 	}
+	previous := currentUsbDevices()
+	usbgadget.NormalizeInputMode(&usbDevices, &previous)
 	config.UsbDevices = &usbDevices
 	gadget.SetGadgetDevices(config.UsbDevices)
 	return updateUsbRelatedConfig()
 }
 
 func rpcSetUsbDeviceState(device string, enabled bool) error {
+	previous := currentUsbDevices()
 	switch device {
 	case "absoluteMouse":
 		config.UsbDevices.AbsoluteMouse = enabled
 	case "relativeMouse":
 		config.UsbDevices.RelativeMouse = enabled
+	case "absoluteTouch":
+		config.UsbDevices.AbsoluteTouch = enabled
 	case "keyboard":
 		config.UsbDevices.Keyboard = enabled
 	case "massStorage":
@@ -1579,6 +1799,36 @@ func rpcSetUsbDeviceState(device string, enabled bool) error {
 	default:
 		return fmt.Errorf("invalid device: %s", device)
 	}
+	// Turning one pointer mode on turns the others off: the gadget can only
+	// register one of them, and leaving the stale flags enabled would make the
+	// UI report a device that is not actually there.
+	usbgadget.NormalizeInputMode(config.UsbDevices, &previous)
+	gadget.SetGadgetDevices(config.UsbDevices)
+	return updateUsbRelatedConfig()
+}
+
+// rpcSetInputMode switches the single pointer/touch mode in one step. The UI
+// models four modes, but only three gadget functions back them: the pen and the
+// touch screen both ride on the same touch function.
+func rpcSetInputMode(mode string) error {
+	devices := currentUsbDevices()
+	switch mode {
+	case "absolute":
+		devices.AbsoluteMouse = true
+		devices.RelativeMouse = false
+		devices.AbsoluteTouch = false
+	case "relative":
+		devices.AbsoluteMouse = false
+		devices.RelativeMouse = true
+		devices.AbsoluteTouch = false
+	case "digitizer-stylus", "touch-screen":
+		devices.AbsoluteMouse = false
+		devices.RelativeMouse = false
+		devices.AbsoluteTouch = true
+	default:
+		return fmt.Errorf("invalid input mode: %s", mode)
+	}
+	config.UsbDevices = &devices
 	gadget.SetGadgetDevices(config.UsbDevices)
 	return updateUsbRelatedConfig()
 }
@@ -2361,6 +2611,7 @@ var rpcHandlers = map[string]RPCHandler{
 	"setEDID":                  {Func: rpcSetEDID, Params: []string{"edid"}},
 	"setForceHpd":              {Func: rpcSetForceHpd, Params: []string{"forceHpd"}},
 	"getForceHpd":              {Func: rpcGetForceHpd},
+	"reconnectHdmi":            {Func: rpcReconnectHdmi},
 	"getLocalUpdateStatus":     {Func: rpcGetLocalUpdateStatus},
 	"getUpdateStatus":          {Func: rpcGetUpdateStatus},
 	"getSelfSignatureStatus":   {Func: rpcGetSelfSignatureStatus},
@@ -2373,7 +2624,7 @@ var rpcHandlers = map[string]RPCHandler{
 	"getMobileVirtualMouse":    {Func: rpcGetMobileVirtualMouse},
 	"setMobileVirtualMouse":    {Func: rpcSetMobileVirtualMouse, Params: []string{"layout"}},
 	"getDevModeState":          {Func: rpcGetDevModeState},
-	"setDevModeState":          {Func: rpcSetDevModeState, Params: []string{"enabled"}},
+	"setDevModeState":          {BindSession: bindDevModeSession, Params: []string{"enabled", "unlockToken"}},
 	"getSSHKeyState":           {Func: rpcGetSSHKeyState},
 	"setSSHKeyState":           {Func: rpcSetSSHKeyState, Params: []string{"sshKey"}},
 	"getApiKey":                {Func: rpcGetApiKey},
@@ -2407,10 +2658,10 @@ var rpcHandlers = map[string]RPCHandler{
 	"confirmOtherSession":      {Func: rpcConfirmOtherSession},
 	"listStorageFiles":         {Func: rpcListStorageFiles},
 	"deleteStorageFile":        {Func: rpcDeleteStorageFile, Params: []string{"filename"}},
-	"startStorageFileUpload":   {Func: rpcStartStorageFileUpload, Params: []string{"filename", "size"}},
+	"startStorageFileUpload":   {Func: rpcStartStorageFileUpload, Params: []string{"filename", "size", "allowLowSpace"}},
 	"listSDStorageFiles":       {Func: rpcListSDStorageFiles},
 	"deleteSDStorageFile":      {Func: rpcDeleteSDStorageFile, Params: []string{"filename"}},
-	"startSDStorageFileUpload": {Func: rpcStartSDStorageFileUpload, Params: []string{"filename", "size"}},
+	"startSDStorageFileUpload": {Func: rpcStartSDStorageFileUpload, Params: []string{"filename", "size", "allowLowSpace"}},
 	"getWakeOnLanDevices":      {Func: rpcGetWakeOnLanDevices},
 	"setWakeOnLanDevices":      {Func: rpcSetWakeOnLanDevices, Params: []string{"params"}},
 	"resetConfig":              {Func: rpcResetConfig},
@@ -2441,6 +2692,7 @@ var rpcHandlers = map[string]RPCHandler{
 	"getUsbDevices":            {Func: rpcGetUsbDevices},
 	"setUsbDevices":            {Func: rpcSetUsbDevices, Params: []string{"devices"}},
 	"setUsbDeviceState":        {Func: rpcSetUsbDeviceState, Params: []string{"device", "enabled"}},
+	"setInputMode":             {Func: rpcSetInputMode, Params: []string{"mode"}},
 	"getKeyboardLayout":        {Func: rpcGetKeyboardLayout},
 	"setKeyboardLayout":        {Func: rpcSetKeyboardLayout, Params: []string{"layout"}},
 	"getKeyboardFormFactor":    {Func: rpcGetKeyboardFormFactor},
@@ -2470,9 +2722,16 @@ var rpcHandlers = map[string]RPCHandler{
 	"startFrpc":                {Func: rpcStartFrpc, Params: []string{"frpcToml"}},
 	"stopFrpc":                 {Func: rpcStopFrpc},
 	"getFrpcStatus":            {Func: rpcGetFrpcStatus},
+	"getTunnelStates":          {Func: rpcGetTunnelStates},
+	"getSystemStats":           {Func: rpcGetSystemStats},
 	"getFrpcToml":              {Func: rpcGetFrpcToml},
 	"getFrpcLog":               {Func: rpcGetFrpcLog},
-	"startEasyTier":            {Func: rpcStartEasyTier, Params: []string{"name", "secret", "node"}},
+	"startNpc":                 {Func: rpcStartNpc, Params: []string{"npcArgs"}},
+	"stopNpc":                  {Func: rpcStopNpc},
+	"getNpcStatus":             {Func: rpcGetNpcStatus},
+	"getNpcArgs":               {Func: rpcGetNpcArgs},
+	"getNpcLog":                {Func: rpcGetNpcLog},
+	"startEasyTier":            {Func: rpcStartEasyTier, Params: []string{"config_mode", "name", "secret", "node", "config_file"}},
 	"stopEasyTier":             {Func: rpcStopEasyTier},
 	"getEasyTierStatus":        {Func: rpcGetEasyTierStatus},
 	"getEasyTierConfig":        {Func: rpcGetEasyTierConfig},
@@ -2484,6 +2743,13 @@ var rpcHandlers = map[string]RPCHandler{
 	"getVntConfigFile":         {Func: rpcGetVntConfigFile},
 	"getVntLog":                {Func: rpcGetVntLog},
 	"getVntInfo":               {Func: rpcGetVntInfo},
+	"startVnt2":                {Func: rpcStartVnt2, Params: []string{"config_mode", "network_code", "device_id", "name", "server_addr", "config_file", "password", "sub_link", "ctrl_port"}},
+	"stopVnt2":                 {Func: rpcStopVnt2},
+	"getVnt2Status":            {Func: rpcGetVnt2Status},
+	"getVnt2Config":            {Func: rpcGetVnt2Config},
+	"getVnt2ConfigFile":        {Func: rpcGetVnt2ConfigFile},
+	"getVnt2Log":               {Func: rpcGetVnt2Log},
+	"getVnt2Info":              {Func: rpcGetVnt2Info},
 	"getEasyTierNodeInfo":      {Func: rpcGetEasyTierNodeInfo},
 	"startCloudflared":         {Func: rpcStartCloudflared, Params: []string{"token"}},
 	"stopCloudflared":          {Func: rpcStopCloudflared},
@@ -2520,7 +2786,6 @@ var rpcHandlers = map[string]RPCHandler{
 	"netbirdUp":                {Func: rpcNetbirdUp, Params: []string{"managementUrl"}},
 	"netbirdDown":              {Func: rpcNetbirdDown},
 	"getNetbirdLog":            {Func: rpcGetNetbirdLog},
-	"getNetbirdVersion":        {Func: rpcGetNetbirdVersion},
 	"getNetbirdUpLog":          {Func: rpcGetNetbirdUpLog},
 	"getNetbirdStatusText":     {Func: rpcGetNetbirdStatusText},
 	"getVpnAutoStartStatus":    {Func: rpcGetVpnAutoStartStatus},

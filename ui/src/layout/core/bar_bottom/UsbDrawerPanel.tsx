@@ -5,6 +5,9 @@ import Usb2SVG from "@assets/second/usb2.svg?react";
 
 import { StatusPanel } from "@/layout/core/bar_bottom/StatusPanel";
 import { useHidStore } from "@/hooks/stores";
+import { useUsbDeviceConfigStore } from "@/hooks/usbDeviceConfig";
+import { isUsbUsable } from "@/hooks/usbState";
+import { usbStatus } from "@/hooks/connectionStatus";
 import UsbFunctionsPanel from "@/layout/components_bottom/usbepmode/UsbFunctionsPanel";
 import UsbModeOptionsPanel from "@/layout/components_bottom/usbepmode/UsbModeOptionsPanel";
 import type { UsbDeviceConfig } from "@/layout/components_bottom/usbepmode/usbModeOptions";
@@ -17,23 +20,6 @@ export interface UsbDrawerPanelProps {
   onUsbEpModeChange: (mode: string) => void;
   onUsbConfigChange: (devices: UsbDeviceConfig) => void;
   onAudioModeChange: (mode: string) => void;
-}
-
-function stateLabel(usbState: string) {
-  switch (usbState) {
-    case "configured":
-      return "Connected";
-    case "attached":
-      return "Attached";
-    case "addressed":
-      return "Addressed";
-    case "suspended":
-      return "Suspended";
-    case "default":
-      return "Default";
-    default:
-      return "Not Attached";
-  }
 }
 
 // UsbDrawerPanel is the drawer behind the USB button: gadget state on top, then
@@ -50,29 +36,28 @@ export default function UsbDrawerPanel({
 }: UsbDrawerPanelProps) {
   const { $at } = useReactAt();
   const emulationEnabled = useHidStore(state => state.usbEmulationEnabled);
+  const loading = useUsbDeviceConfigStore(state => state.loading || !state.loaded);
 
-  const configured = usbState === "configured";
+  const usable = isUsbUsable(usbState);
+  const status = usbStatus(usbState, emulationEnabled);
 
   return (
     <StatusPanel
       icon={
         !emulationEnabled ? (
-          <UsbSVG fontSize={14} style={{ color: "rgba(250, 173, 20, 1)" }} />
-        ) : configured ? (
+          <UsbSVG fontSize={14} />
+        ) : usable ? (
           <Usb2SVG fontSize={14} />
         ) : (
           <UsbSVG fontSize={14} />
         )
       }
       title={$at("USB")}
-      badge={
-        !emulationEnabled
-          ? { text: $at("Not started"), tone: "warn" }
-          : { text: $at(stateLabel(usbState)), tone: configured ? "ok" : "idle" }
-      }
+      badge={{ text: $at(status.label), tone: status.tone }}
       minWidth={240}
     >
       <UsbFunctionsPanel
+        dim={loading}
         extended={
           <UsbModeOptionsPanel
             usbEpMode={usbEpMode}

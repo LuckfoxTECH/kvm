@@ -33,7 +33,9 @@ import {
   useSettingsStore,
   BacklightSettings,
  useVpnStore } from "@/hooks/stores";
-import { applyVideoInputState, type VideoInputStatePayload } from "@/hooks/videoInputState";
+import { getDeviceStatusGeneration, handleDeviceStatusEvent, useDeviceStatusSync } from "@/hooks/useDeviceStatusSync";
+import { useRemoteTunnels } from "@/hooks/useRemoteTunnels";
+import { registerVideoReconnect } from "@/hooks/videoSession";
 import { JsonRpcRequest, useJsonRpc, resetHttpSessionId } from "@/hooks/useJsonRpc";
 import { doRpcHidHandshake } from "@/hooks/useHidRpc";
 import api from "@/api";
@@ -46,7 +48,6 @@ import {
 } from "@components/VideoOverlay";
 import { FeatureFlagProvider } from "@/providers/FeatureFlagProvider";
 import { DEVICE_API } from "@/ui.config";
-import notifications from "@/notifications";
 import BarTop from "@/layout/core/bar_top/index";
 import BottomBar from "@/layout/core/bar_bottom/index";
 import { BarsHiddenHandle, useBarsAutoHide } from "@/layout/core/bar_autohide";
@@ -77,6 +78,7 @@ export type AuthMode = "password" | "noPassword" | null;
 export interface LocalDevice {
   authMode: AuthMode;
   deviceId: string;
+  totpEnabled?: boolean;
 }
 
 interface TailScaleResponse {
@@ -667,6 +669,13 @@ export default function MobileHome() {
     setAudioTransceiver,
   ]);
 
+  // The HDMI status panel lives in the bottom bar, a sibling tree, so it
+  // restarts the video session through this registry instead of a prop chain.
+  useEffect(() => {
+    registerVideoReconnect(setupPeerConnection);
+    return () => registerVideoReconnect(null);
+  }, [setupPeerConnection]);
+
   useEffect(() => {
     if (peerConnectionState === "failed") {
       console.log("Connection failed, closing peer connection");
@@ -727,10 +736,6 @@ export default function MobileHome() {
   const setOtherSession = useUiStore(state => state.setOtherSession);
   const setNetworkState = useNetworkStateStore(state => state.setNetworkState);
 
-  const setUsbState = useHidStore(state => state.setUsbState);
-  const setHdmiState = useVideoStore(state => state.setHdmiState);
-  const setVideoInput = useVideoStore(state => state.setVideoInput);
-
   const setKeyboardLedState = useHidStore(state => state.setKeyboardLedState);
   const setKeysDownState = useHidStore(state => state.setKeysDownState);
 
@@ -740,7 +745,7 @@ export default function MobileHome() {
   const [sessionInvalidated, setSessionInvalidated] = useState(false);
   const { navigateTo } = useDeviceUiNavigation();
 
-  function onJsonRpcRequest(resp: JsonRpcRequest) {
+  const onJsonRpcRequest = useCallback((resp: JsonRpcRequest) => {
     if (resp.method === "otherSessionConnected") {
       //navigateTo("/other-session");
       setOtherSession(true);
@@ -752,13 +757,7 @@ export default function MobileHome() {
       return;
     }
 
-    if (resp.method === "usbState") {
-      setUsbState(resp.params as unknown as HidState["usbState"]);
-    }
-
-    if (resp.method === "videoInputState") {
-      applyVideoInputState(resp.params as VideoInputStatePayload, setHdmiState, setVideoInput);
-    }
+    if (handleDeviceStatusEvent(resp)) return;
 
     if (resp.method === "networkState") {
       console.log("Setting network state", resp.params);
@@ -804,15 +803,32 @@ export default function MobileHome() {
         setHasUpdated(true);
       }
     }
-  }
+  }, [
+    setOtherSession,
+    setSessionInvalidated,
+    setNetworkState,
+    setKeyboardLedState,
+    setKeyboardLedStateSyncAvailable,
+    setKeysDownState,
+    setOtaState,
+    setHasUpdated,
+  ]);
 
   const rpcDataChannel = useRTCStore(state => state.rpcDataChannel);
   const [send] = useJsonRpc(onJsonRpcRequest);
+  useDeviceStatusSync(send, !sessionInvalidated);
+  useRemoteTunnels(!sessionInvalidated);
 
   const updateVpnStates = useCallback(() => {
+    if (sessionInvalidated || (!forceHttp && rpcDataChannel?.readyState !== "open")) return;
+    const generation = getDeviceStatusGeneration();
     // TailScaleState
     send("getTailScaleSettings", {}, resp => {
-      if ("error" in resp) return;
+      if (generation !== getDeviceStatusGeneration()) return;
+      if ("error" in resp) {
+        setTailScaleConnectionState("disconnected");
+        return;
+      }
       const result = resp.result as TailScaleResponse;
       const validState = ["closed", "connecting", "connected", "disconnected", "logined"].includes(result.state)
         ? result.state as "closed" | "connecting" | "connected" | "disconnected" | "logined"
@@ -825,9 +841,12 @@ export default function MobileHome() {
     });
 
     // ZeroTier
-    if (zeroTierConnectionState !== "connecting" && zeroTierConnectionState !== "closed") {
-      send("getZeroTierSettings", {}, resp => {
-        if ("error" in resp) return;
+    send("getZeroTierSettings", {}, resp => {
+        if (generation !== getDeviceStatusGeneration()) return;
+        if ("error" in resp) {
+          setZeroTierConnectionState("disconnected");
+          return;
+        }
         const result = resp.result as ZeroTierResponse;
         const validState = ["closed", "connecting", "connected", "disconnected", "logined"].includes(result.state)
           ? result.state as "closed" | "connecting" | "connected" | "disconnected" | "logined"
@@ -835,8 +854,7 @@ export default function MobileHome() {
         setZeroTierConnectionState(validState);
         setZeroTierNetworkID(result.networkID);
         setZeroTierIP(result.ip);
-      });
-    }
+    });
   }, [
     send,
     setTailScaleConnectionState,
@@ -846,45 +864,18 @@ export default function MobileHome() {
     setZeroTierConnectionState,
     setZeroTierIP,
     setZeroTierNetworkID,
-    zeroTierConnectionState,
+    forceHttp,
+    rpcDataChannel,
+    sessionInvalidated,
   ]);
 
   useEffect(() => {
     updateVpnStates();
-  }, [updateVpnStates]);
+    rpcDataChannel?.addEventListener("open", updateVpnStates);
+    return () => rpcDataChannel?.removeEventListener("open", updateVpnStates);
+  }, [rpcDataChannel, updateVpnStates]);
 
   useInterval(updateVpnStates, 5000);
-
-  const updateUsbState = useCallback(() => {
-    send("getUSBState", {}, resp => {
-      if ("error" in resp) return;
-      setUsbState(resp.result as HidState["usbState"]);
-    });
-  }, [send, setUsbState]);
-
-  const updateVideoState = useCallback(() => {
-    send("getVideoState", {}, resp => {
-      if ("error" in resp) return;
-      applyVideoInputState(resp.result as VideoInputStatePayload, setHdmiState, setVideoInput);
-    });
-  }, [send, setHdmiState, setVideoInput]);
-
-  useEffect(() => {
-    if (rpcDataChannel?.readyState !== "open") return;
-    updateVideoState();
-    updateVpnStates();
-  }, [rpcDataChannel?.readyState, updateVideoState]);
-
-  useEffect(() => {
-    if (!forceHttp) return;
-    updateVideoState();
-    updateUsbState();
-  }, [forceHttp, updateUsbState, updateVideoState]);
-
-  useInterval(() => {
-    updateVideoState();
-    updateUsbState();
-  }, forceHttp ? 1000 : null);
 
   // request keyboard led state from the device
   useEffect(() => {
@@ -983,13 +974,22 @@ export default function MobileHome() {
   const setAppVersion = useDeviceStore(state => state.setAppVersion);
   const setSystemVersion = useDeviceStore(state => state.setSystemVersion);
   const [lowSystemVersionPromptDismissed, setLowSystemVersionPromptDismissed] = useState(false);
+  const versionRequestInFlight = useRef<{ channel: RTCDataChannel | null; http: boolean } | null>(null);
 
   useEffect(() => {
     if (appVersion && systemVersion) return;
+    if (!forceHttp && rpcDataChannel?.readyState !== "open") return;
+    const pending = versionRequestInFlight.current;
+    if (pending?.channel === rpcDataChannel && pending.http === forceHttp) return;
+    const request = { channel: rpcDataChannel, http: forceHttp };
+    versionRequestInFlight.current = request;
 
     send("getLocalUpdateStatus", {}, async resp => {
+      // A response from the previous connection must not finish a newer query.
+      if (versionRequestInFlight.current !== request) return;
+      versionRequestInFlight.current = null;
       if ("error" in resp) {
-        notifications.error(`Failed to get device version: ${resp.error}`);
+        console.error("Failed to get device version:", resp.error);
         return
       }
 
@@ -997,7 +997,7 @@ export default function MobileHome() {
       setAppVersion(result.appVersion);
       setSystemVersion(result.systemVersion);
     });
-  }, [appVersion, send, setAppVersion, setSystemVersion, systemVersion]);
+  }, [appVersion, forceHttp, rpcDataChannel, send, setAppVersion, setSystemVersion, systemVersion]);
 
   const isSystemVersionTooLow = useMemo(() => {
     const baseCurrentVersion = semver.coerce(systemVersion ?? "")?.version;
