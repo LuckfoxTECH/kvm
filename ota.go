@@ -1348,11 +1348,12 @@ var otaState = OTAState{}
 
 func triggerOTAStateUpdate() {
 	go func() {
-		if currentSession == nil {
+		session := currentSession.Load()
+		if session == nil {
 			logger.Info().Msg("No active RPC session, skipping update state update")
 			return
 		}
-		writeJSONRPCEvent("otaState", otaState, currentSession)
+		writeJSONRPCEvent("otaState", otaState, session)
 	}()
 }
 

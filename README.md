@@ -28,3 +28,29 @@ Luckfox PicoKVM is a lightweight IP KVM operation and maintenance tool. It allow
 
 ## Detailed Usage Instructions
 [Luckfox PicoKVM](https://wiki.luckfox.com/Luckfox-PicoKVM/)
+
+### Optional WebRTC UDP ports
+
+By default, WebRTC chooses UDP ports dynamically. On networks that require
+explicit firewall rules, open **Settings → Advanced**, enable **Developer Mode**,
+then open **Edit Configuration** and add these top-level fields to the existing
+configuration:
+
+```json
+{
+  "webrtc_udp_port_min": 50000,
+  "webrtc_udp_port_max": 50000
+}
+```
+
+Set both fields to the same port for a shared UDP listener, or specify an
+inclusive range with different endpoints. Both values must be integers from
+1 to 65535, with the minimum no greater than the maximum. Omit both fields
+or set both to `0` for dynamic ports. Restart the application to apply changes.
+
+This controls direct UDP ICE host candidates. It does not change the HTTP(S)
+port, firewall rules, the port assigned by a TURN relay, or the port seen
+through NAT. The single-port mode does not constrain separate STUN sockets.
+If the fixed listener cannot bind, the application reports the error rather
+than silently using a different port. Ensure the port is available before
+enabling this mode.

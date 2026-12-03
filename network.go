@@ -73,11 +73,12 @@ func initNetwork() error {
 		OnDhcpLeaseChange: func(lease *udhcpc.Lease) {
 			networkStateChanged()
 
-			if currentSession == nil {
+			session := currentSession.Load()
+			if session == nil {
 				return
 			}
 
-			writeJSONRPCEvent("networkState", networkState.RpcGetNetworkState(), currentSession)
+			writeJSONRPCEvent("networkState", networkState.RpcGetNetworkState(), session)
 		},
 		OnConfigChange: func(networkConfig *network.NetworkConfig) {
 			config.NetworkConfig = networkConfig

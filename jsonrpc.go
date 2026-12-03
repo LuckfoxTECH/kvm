@@ -1259,7 +1259,7 @@ func rpcSetUsbEmulationState(enabled bool) error {
 		}
 
 		checkUSBState()
-		writeJSONRPCEvent("usbEmulationState", false, currentSession)
+		writeJSONRPCEvent("usbEmulationState", false, currentSession.Load())
 		return nil
 	}
 
@@ -1284,7 +1284,7 @@ func rpcSetUsbEmulationState(enabled bool) error {
 		return err
 	}
 	checkUSBState()
-	writeJSONRPCEvent("usbEmulationState", true, currentSession)
+	writeJSONRPCEvent("usbEmulationState", true, currentSession.Load())
 	return nil
 }
 
@@ -1374,14 +1374,13 @@ func rpcSetConfigRaw(configStr string) error {
 	if err := requireDevMode(); err != nil {
 		return err
 	}
-
-	var newConfig Config
-	if err := json.Unmarshal([]byte(configStr), &newConfig); err != nil {
-		return fmt.Errorf("failed to unmarshal config: %w", err)
+	newConfig, err := decodeRawConfig(configStr)
+	if err != nil {
+		return err
 	}
 
 	configLock.Lock()
-	config = &newConfig
+	config = newConfig
 	configLock.Unlock()
 
 	if err := SaveConfig(); err != nil {
@@ -1390,6 +1389,20 @@ func rpcSetConfigRaw(configStr string) error {
 
 	logger.Info().Msg("Configuration updated via raw JSON")
 	return nil
+}
+
+func decodeRawConfig(configStr string) (*Config, error) {
+	var cfg *Config
+	if err := json.Unmarshal([]byte(configStr), &cfg); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal config: %w", err)
+	}
+	if cfg == nil {
+		return nil, errors.New("expected a config JSON object")
+	}
+	if err := cfg.webRTCUDPPorts().Validate(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
 }
 
 type RtcServersConfig struct {

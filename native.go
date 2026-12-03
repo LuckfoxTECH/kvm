@@ -287,8 +287,8 @@ func handleVideoClient(conn net.Conn) {
 		// Broadcast to HTTP clients
 		videoBroadcaster.Broadcast(inboundPacket[:n])
 
-		if currentSession != nil {
-			err := currentSession.VideoTrack.WriteSample(media.Sample{Data: inboundPacket[:n], Duration: sinceLastFrame})
+		if session := currentSession.Load(); session != nil {
+			err := session.VideoTrack.WriteSample(media.Sample{Data: inboundPacket[:n], Duration: sinceLastFrame})
 			if err != nil {
 				scopedLogger.Warn().Err(err).Msg("error writing sample")
 			}
