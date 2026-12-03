@@ -136,11 +136,11 @@ func onHidDeviceMissing(device string, err error) {
 		Err(err).
 		Msg("HID device missing, sending notification to client")
 
-	if currentSession != nil {
+	if session := currentSession.Load(); session != nil {
 		writeJSONRPCEvent("hidDeviceMissing", map[string]interface{}{
 			"device": device,
 			"error":  err.Error(),
-		}, currentSession)
+		}, session)
 	}
 
 	switch decideAutoReinit() {
@@ -189,16 +189,16 @@ func initUsbGadget() {
 	)
 
 	gadget.SetOnKeyboardStateChange(func(state usbgadget.KeyboardState) {
-		if currentSession != nil {
-			writeJSONRPCEvent("keyboardLedState", state, currentSession)
+		if session := currentSession.Load(); session != nil {
+			writeJSONRPCEvent("keyboardLedState", state, session)
 		}
 	})
 
 	// Device-truth keyboard state: the client highlights keys from this, not from
 	// what it believes it sent, so left/right modifiers stay distinct.
 	gadget.SetOnKeysDownChange(func(state usbgadget.KeysDownState) {
-		if currentSession != nil {
-			currentSession.enqueueKeysDownState(state)
+		if session := currentSession.Load(); session != nil {
+			session.enqueueKeysDownState(state)
 		}
 	})
 
@@ -610,11 +610,12 @@ func rpcGetUSBState() (state string) {
 func triggerUSBStateUpdate() {
 	state := getUSBStateCached()
 	go func() {
-		if currentSession == nil {
+		session := currentSession.Load()
+		if session == nil {
 			usbLogger.Info().Msg("No active RPC session, skipping update state update")
 			return
 		}
-		writeJSONRPCEvent("usbState", state, currentSession)
+		writeJSONRPCEvent("usbState", state, session)
 	}()
 }
 
@@ -835,15 +836,15 @@ func rpcReinitializeUsbGadget() error {
 
 	// Reapply callbacks
 	gadget.SetOnKeyboardStateChange(func(state usbgadget.KeyboardState) {
-		if currentSession != nil {
-			writeJSONRPCEvent("keyboardLedState", state, currentSession)
+		if session := currentSession.Load(); session != nil {
+			writeJSONRPCEvent("keyboardLedState", state, session)
 		}
 	})
 	// The keys-down callback lives on the gadget instance, so a recreated gadget
 	// must carry it over or the client stops receiving device-truth key state.
 	gadget.SetOnKeysDownChange(func(state usbgadget.KeysDownState) {
-		if currentSession != nil {
-			currentSession.enqueueKeysDownState(state)
+		if session := currentSession.Load(); session != nil {
+			session.enqueueKeysDownState(state)
 		}
 	})
 	gadget.SetOnHidDeviceMissing(onHidDeviceMissing)

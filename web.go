@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"kvm/internal/logging"
@@ -293,7 +294,17 @@ func setupRouter() *gin.Engine {
 	return r
 }
 
-var currentSession *Session
+var currentSession atomic.Pointer[Session]
+
+// Keep the existing policy of one active KVM controller while allowing the
+// outgoing and incoming ICE transports to overlap on the same UDP listener.
+func activateWebRTCSession(session *Session) {
+	previous := currentSession.Swap(session)
+	if previous != nil {
+		writeJSONRPCEvent("otherSessionConnected", nil, previous)
+		time.AfterFunc(time.Second, previous.close)
+	}
+}
 
 var (
 	currentHTTPSessionID    string
@@ -318,20 +329,15 @@ func handleWebRTCSession(c *gin.Context) {
 		return
 	}
 
-	sd, err := session.ExchangeOffer(req.Sd)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	defer cancel()
+	sd, err := session.ExchangeOffer(ctx, req.Sd, false)
 	if err != nil {
+		session.close()
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err})
 		return
 	}
-	if currentSession != nil {
-		writeJSONRPCEvent("otherSessionConnected", nil, currentSession)
-		peerConn := currentSession.peerConnection
-		go func() {
-			time.Sleep(1 * time.Second)
-			_ = peerConn.Close()
-		}()
-	}
-	currentSession = session
+	activateWebRTCSession(session)
 	c.JSON(http.StatusOK, gin.H{"sd": sd})
 }
 
@@ -539,6 +545,7 @@ func handleWebRTCSignalWsMessages(
 		}
 	}()
 
+	var session *Session
 	for {
 		typ, msg, err := wsCon.Read(runCtx)
 		if err != nil {
@@ -590,13 +597,13 @@ func handleWebRTCSignalWsMessages(
 
 			metricConnectionSessionRequestCount.WithLabelValues(sourceType, source).Inc()
 			metricConnectionLastSessionRequestTimestamp.WithLabelValues(sourceType, source).SetToCurrentTime()
-			err = handleSessionRequest(runCtx, wsCon, req, source, authSession, &l)
+			accepted, err := handleSessionRequest(runCtx, wsCon, req, source, authSession, &l)
 			if err != nil {
 				l.Warn().Str("error", err.Error()).Msg("error starting new session")
 				continue
 			}
+			session = accepted
 		} else if message.Type == "new-ice-candidate" {
-			l.Info().Str("data", string(message.Data)).Msg("The client sent us a new ICE candidate")
 			var candidate webrtc.ICECandidateInit
 
 			// Attempt to unmarshal as a ICECandidateInit
@@ -610,15 +617,12 @@ func handleWebRTCSignalWsMessages(
 				continue
 			}
 
-			l.Info().Str("data", fmt.Sprintf("%v", candidate)).Msg("unmarshalled incoming ICE candidate")
-
-			if currentSession == nil {
-				l.Warn().Msg("no current session, skipping incoming ICE candidate")
+			if session == nil || session.isClosed() {
+				l.Warn().Msg("no open session for this signaling connection, skipping incoming ICE candidate")
 				continue
 			}
 
-			l.Info().Str("data", fmt.Sprintf("%v", candidate)).Msg("adding incoming ICE candidate to current session")
-			if err = currentSession.peerConnection.AddICECandidate(candidate); err != nil {
+			if err = session.peerConnection.AddICECandidate(candidate); err != nil {
 				l.Warn().Str("error", err.Error()).Msg("failed to add incoming ICE candidate to our peer connection")
 			}
 		}
@@ -1673,7 +1677,7 @@ func handleSessionRequest(
 	source string,
 	authSession string,
 	scopedLogger *zerolog.Logger,
-) error {
+) (*Session, error) {
 	var sourceType = "local"
 
 	timer := prometheus.NewTimer(
@@ -1692,29 +1696,24 @@ func handleSessionRequest(
 		Logger:      scopedLogger,
 	})
 	if err != nil {
-		_ = wsjson.Write(context.Background(), c, gin.H{"error": err})
-		return err
+		_ = wsjson.Write(ctx, c, gin.H{"error": err})
+		return nil, err
 	}
 
-	sd, err := session.ExchangeOffer(req.Sd)
+	sd, err := session.ExchangeOffer(ctx, req.Sd, true)
 	if err != nil {
-		_ = wsjson.Write(context.Background(), c, gin.H{"error": err})
-		return err
+		session.close()
+		_ = wsjson.Write(ctx, c, gin.H{"error": err})
+		return nil, err
 	}
-	if currentSession != nil {
-		writeJSONRPCEvent("otherSessionConnected", nil, currentSession)
-		peerConn := currentSession.peerConnection
-		go func() {
-			time.Sleep(1 * time.Second)
-			_ = peerConn.Close()
-		}()
+	if err := wsjson.Write(ctx, c, gin.H{"type": "answer", "data": sd}); err != nil {
+		session.close()
+		return nil, err
 	}
 
-	logger.Info().Interface("session", session).Msg("new session accepted")
-	logger.Trace().Interface("session", session).Msg("new session accepted")
-	currentSession = session
-	_ = wsjson.Write(context.Background(), c, gin.H{"type": "answer", "data": sd})
-	return nil
+	activateWebRTCSession(session)
+	scopedLogger.Info().Msg("new session accepted")
+	return session, nil
 }
 
 // maxRequestBodyBytes caps how much of a request body the server will read.

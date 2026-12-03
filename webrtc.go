@@ -7,10 +7,11 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
-	"kvm/internal/logging"
 	"kvm/internal/usbgadget"
+	"kvm/internal/webrtcudp"
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
@@ -59,6 +60,11 @@ func (s *Session) closeSignals() {
 		close(s.done)
 		s.cancelHidMacro()
 	})
+}
+
+func (s *Session) close() {
+	s.closeSignals()
+	_ = s.peerConnection.Close()
 }
 
 type hidMacroTask struct {
@@ -235,7 +241,7 @@ func buildICEServers() []webrtc.ICEServer {
 	return servers
 }
 
-func (s *Session) ExchangeOffer(offerStr string) (string, error) {
+func (s *Session) ExchangeOffer(ctx context.Context, offerStr string, trickle bool) (string, error) {
 	b, err := base64.StdEncoding.DecodeString(offerStr)
 	if err != nil {
 		return "", err
@@ -256,9 +262,21 @@ func (s *Session) ExchangeOffer(offerStr string) (string, error) {
 		return "", err
 	}
 
-	// Sets the LocalDescription, and starts our UDP listeners
+	var gathered <-chan struct{}
+	if !trickle {
+		gathered = webrtc.GatheringCompletePromise(s.peerConnection)
+	}
+	// Sets the LocalDescription, and starts ICE gathering.
 	if err = s.peerConnection.SetLocalDescription(answer); err != nil {
 		return "", err
+	}
+	if !trickle {
+		// The legacy HTTP endpoint cannot send candidates after the answer.
+		select {
+		case <-gathered:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
 	}
 
 	localDescription, err := json.Marshal(s.peerConnection.LocalDescription())
@@ -269,6 +287,9 @@ func (s *Session) ExchangeOffer(offerStr string) (string, error) {
 	return base64.StdEncoding.EncodeToString(localDescription), nil
 }
 
+// Assigned once by Main, before publishing the signaling handlers.
+var webRTCUDPTransport *webrtcudp.Transport
+
 func newSession(sessionConfig SessionConfig) (*Session, error) {
 	configLock.Lock()
 	revoked, authorized := localSessionRevocation(sessionConfig.authSession)
@@ -276,15 +297,6 @@ func newSession(sessionConfig SessionConfig) (*Session, error) {
 	if !authorized {
 		return nil, errors.New("local authentication session expired")
 	}
-
-	webrtcSettingEngine := webrtc.SettingEngine{
-		LoggerFactory: logging.GetPionDefaultLoggerFactory(),
-	}
-	webrtcSettingEngine.SetNetworkTypes([]webrtc.NetworkType{
-		webrtc.NetworkTypeUDP4,
-		webrtc.NetworkTypeUDP6,
-	})
-	//iceServer := webrtc.ICEServer{}
 
 	var scopedLogger *zerolog.Logger
 	if sessionConfig.Logger != nil {
@@ -296,7 +308,7 @@ func newSession(sessionConfig SessionConfig) (*Session, error) {
 
 	iceServers := buildICEServers()
 
-	api := webrtc.NewAPI(webrtc.WithSettingEngine(webrtcSettingEngine))
+	api := webrtc.NewAPI(webrtc.WithSettingEngine(webRTCUDPTransport.SettingEngine()))
 	peerConnection, err := api.NewPeerConnection(webrtc.Configuration{
 		ICEServers: iceServers,
 	})
@@ -309,7 +321,12 @@ func newSession(sessionConfig SessionConfig) (*Session, error) {
 		authRevoked:    revoked,
 		done:           make(chan struct{}),
 	}
-	session.initHidQueues()
+	ready := false
+	defer func() {
+		if !ready {
+			session.close()
+		}
+	}()
 
 	peerConnection.OnDataChannel(func(d *webrtc.DataChannel) {
 		if session.isClosed() {
@@ -381,6 +398,7 @@ func newSession(sessionConfig SessionConfig) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
+	session.initHidQueues()
 
 	// Read incoming RTCP packets
 	// Before these packets are returned they are processed by interceptors. For things
@@ -404,10 +422,21 @@ func newSession(sessionConfig SessionConfig) (*Session, error) {
 	}()
 
 	var isConnected bool
+	var hasHostCandidate bool
+	ports := webRTCUDPTransport.Ports()
 
 	peerConnection.OnICECandidate(func(candidate *webrtc.ICECandidate) {
-		scopedLogger.Info().Interface("candidate", candidate).Msg("WebRTC peerConnection has a new ICE candidate")
-		if candidate != nil {
+		if candidate == nil {
+			if ports.Mode() == webrtcudp.Range && !hasHostCandidate {
+				webrtcLogger.Warn().Uint16("port_min", ports.Min).Uint16("port_max", ports.Max).
+					Msg("no WebRTC UDP host candidates in configured range; check available ports and interfaces")
+			}
+			return
+		}
+		if candidate.Typ == webrtc.ICECandidateTypeHost {
+			hasHostCandidate = true
+		}
+		if sessionConfig.ws != nil {
 			err := wsjson.Write(context.Background(), sessionConfig.ws, gin.H{"type": "new-ice-candidate", "data": candidate.ToJSON()})
 			if err != nil {
 				scopedLogger.Warn().Err(err).Msg("failed to write new-ice-candidate to WebRTC signaling channel")
@@ -418,47 +447,46 @@ func newSession(sessionConfig SessionConfig) (*Session, error) {
 	peerConnection.OnICEConnectionStateChange(func(connectionState webrtc.ICEConnectionState) {
 		scopedLogger.Info().Str("connectionState", connectionState.String()).Msg("ICE Connection State has changed")
 		if connectionState == webrtc.ICEConnectionStateConnected {
+			actionSessionsMu.Lock()
 			if !isConnected {
 				isConnected = true
-				actionSessions++
+				count := actionSessions.Add(1)
 				onActiveSessionsChanged()
 				setNpuAppStatus()
-				if actionSessions == 1 {
+				if count == 1 {
 					onFirstSessionConnected()
 				}
 			}
+			actionSessionsMu.Unlock()
 		}
 		//state changes on closing browser tab disconnected->failed, we need to manually close it
 		if connectionState == webrtc.ICEConnectionStateFailed {
 			scopedLogger.Debug().Msg("ICE Connection State is failed, closing peerConnection")
-			session.closeSignals()
-			_ = peerConnection.Close()
+			session.close()
 		}
 		if connectionState == webrtc.ICEConnectionStateClosed {
 			scopedLogger.Debug().Msg("ICE Connection State is closed, unmounting virtual media")
 			session.closeSignals()
-			if session == currentSession {
-				currentSession = nil
-			}
+			currentSession.CompareAndSwap(session, nil)
 			if session.shouldUmountVirtualMedia {
 				err := unmountImage(false)
 				scopedLogger.Warn().Err(err).Msg("unmount image failed on connection close")
 			}
+			actionSessionsMu.Lock()
 			if isConnected {
 				isConnected = false
-				actionSessions--
+				count := actionSessions.Add(-1)
 				onActiveSessionsChanged()
-				if actionSessions == 0 {
+				if count == 0 {
 					onLastSessionDisconnected()
 				}
 			}
+			actionSessionsMu.Unlock()
 		}
 	})
 
 	select {
 	case <-revoked:
-		session.closeSignals()
-		_ = peerConnection.Close()
 		return nil, errors.New("local authentication session expired")
 	default:
 	}
@@ -475,10 +503,15 @@ func newSession(sessionConfig SessionConfig) (*Session, error) {
 		case <-session.done:
 		}
 	}()
+	ready = true
 	return session, nil
 }
 
-var actionSessions = 0
+// Serialize first/last session actions across overlapping PeerConnections.
+var (
+	actionSessions   atomic.Int32
+	actionSessionsMu sync.Mutex
+)
 
 func onActiveSessionsChanged() {
 	requestDisplayUpdate(true)

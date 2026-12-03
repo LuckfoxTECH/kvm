@@ -2,6 +2,7 @@ package kvm
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"os/signal"
@@ -10,14 +11,25 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/gwatts/rootcerts"
+	"kvm/internal/logging"
 	"kvm/internal/mcp"
+	"kvm/internal/webrtcudp"
 )
 
 var appCtx context.Context
 
 func Main() {
 	SyncConfigSD(true)
-	LoadConfig()
+	if err := LoadConfig(); err != nil {
+		logger.Error().Err(err).Msg("failed to load configuration")
+		os.Exit(1)
+	}
+	// Capture the validated values before starting any network services. Raw
+	// config edits are saved immediately but only the next startup uses them.
+	udpPorts := config.webRTCUDPPorts()
+	signalCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stopSignals()
+
 	cleanupStaleLocalPackageOnStartup()
 	disableDevModeOnStartup()
 
@@ -108,14 +120,14 @@ func Main() {
 	// Set up callbacks for HTTP video stream subscribers
 	// When first HTTP subscriber connects and there's no WebRTC session, start video
 	videoBroadcaster.onFirstSubscribe = func() {
-		if actionSessions == 0 {
+		if actionSessions.Load() == 0 {
 			logger.Info().Msg("First HTTP video subscriber connected, starting video stream")
 			_ = writeCtrlAction("start_video")
 		}
 	}
 	// When last HTTP subscriber disconnects and there's no WebRTC session, stop video
 	videoBroadcaster.onLastUnsubscribe = func() {
-		if actionSessions == 0 {
+		if actionSessions.Load() == 0 {
 			logger.Info().Msg("Last HTTP video subscriber disconnected, stopping video stream")
 			_ = writeCtrlAction("stop_video")
 		}
@@ -182,6 +194,26 @@ func Main() {
 	// Initialize VPN
 	initVPN()
 
+	// Bind against the interfaces after network setup, but before HTTP(S) can
+	// accept WebRTC offers.
+	transport, transportErr := startWebRTCUDPTransport(signalCtx, udpPorts)
+	if transportErr != nil {
+		if signalCtx.Err() != nil {
+			return
+		}
+		logger.Error().Err(transportErr).Msg("failed to initialize WebRTC UDP transport")
+		os.Exit(1)
+	}
+	webRTCUDPTransport = transport
+	defer func() {
+		if err := transport.Close(); err != nil {
+			logger.Warn().Err(err).Msg("failed to close shared WebRTC UDP listener")
+		}
+	}()
+	logger.Info().Str("mode", string(udpPorts.Mode())).
+		Uint16("port_min", udpPorts.Min).Uint16("port_max", udpPorts.Max).
+		Msg("WebRTC UDP transport configured")
+
 	go RunWebServer()
 
 	// Local CLI API (unix socket, no auth) and the MCP server (API key auth)
@@ -200,9 +232,7 @@ func Main() {
 	}
 
 	initSerialPort()
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
-	<-sigs
+	<-signalCtx.Done()
 	logger.Info().Msg("KVM Shutting Down")
 	//if fuseServer != nil {
 	//	err := setMassStorageImage(" ")
@@ -215,4 +245,24 @@ func Main() {
 	//	}
 
 	// os.Exit(0)
+}
+
+func startWebRTCUDPTransport(ctx context.Context, ports webrtcudp.Ports) (*webrtcudp.Transport, error) {
+	// DHCP can be asynchronous. Only retry when Pion found no usable
+	// addresses; a port conflict is reported immediately, without fallback.
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		transport, err := webrtcudp.New(ports, logging.GetPionDefaultLoggerFactory())
+		if !errors.Is(err, webrtcudp.ErrNoListenAddresses) {
+			return transport, err
+		}
+		select {
+		case <-ctx.Done():
+			return nil, err
+		case <-ticker.C:
+		}
+	}
 }
