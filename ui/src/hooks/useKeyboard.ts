@@ -88,9 +88,6 @@ export default function useKeyboard() {
     state => state.usbEmulationEnabled && state.usbKeyboardEnabled,
   );
 
-  // Track held keys for keepalive
-  const heldKeysRef = useRef<Set<number>>(new Set());
-  const keepaliveIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
 
   // The device pushes LED and pressed-key state over the binary channel once the
@@ -203,11 +200,6 @@ export default function useKeyboard() {
       updateActiveKeysAndModifiers({ keys: [], modifiers: [] });
     }
     sendKeyboardEvent([], [], true);
-    heldKeysRef.current.clear();
-    if (keepaliveIntervalRef.current) {
-      clearInterval(keepaliveIntervalRef.current);
-      keepaliveIntervalRef.current = null;
-    }
   }, [sendKeyboardEvent, updateActiveKeysAndModifiers]);
 
   // Cleanup on unmount. The latest callback goes through a ref so this effect
