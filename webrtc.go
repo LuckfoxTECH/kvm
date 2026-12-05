@@ -407,7 +407,7 @@ func newSession(sessionConfig SessionConfig) (*Session, error) {
 
 	peerConnection.OnICECandidate(func(candidate *webrtc.ICECandidate) {
 		scopedLogger.Info().Interface("candidate", candidate).Msg("WebRTC peerConnection has a new ICE candidate")
-		if candidate != nil {
+		if candidate != nil && sessionConfig.ws != nil {
 			err := wsjson.Write(context.Background(), sessionConfig.ws, gin.H{"type": "new-ice-candidate", "data": candidate.ToJSON()})
 			if err != nil {
 				scopedLogger.Warn().Err(err).Msg("failed to write new-ice-candidate to WebRTC signaling channel")
@@ -420,10 +420,10 @@ func newSession(sessionConfig SessionConfig) (*Session, error) {
 		if connectionState == webrtc.ICEConnectionStateConnected {
 			if !isConnected {
 				isConnected = true
-				actionSessions++
+				activeSessions := incrActiveSessions()
 				onActiveSessionsChanged()
 				setNpuAppStatus()
-				if actionSessions == 1 {
+				if activeSessions == 1 {
 					onFirstSessionConnected()
 				}
 			}
@@ -438,6 +438,9 @@ func newSession(sessionConfig SessionConfig) (*Session, error) {
 			scopedLogger.Debug().Msg("ICE Connection State is closed, unmounting virtual media")
 			session.closeSignals()
 			if session == currentSession {
+				// No key-up is coming from this browser. Guarded on
+				// currentSession so a handover doesn't clear the new one's keys.
+				_ = rpcKeyboardReport(0, keyboardClearStateKeys)
 				currentSession = nil
 			}
 			if session.shouldUmountVirtualMedia {
@@ -446,9 +449,9 @@ func newSession(sessionConfig SessionConfig) (*Session, error) {
 			}
 			if isConnected {
 				isConnected = false
-				actionSessions--
+				activeSessions := decrActiveSessions()
 				onActiveSessionsChanged()
-				if actionSessions == 0 {
+				if activeSessions == 0 {
 					onLastSessionDisconnected()
 				}
 			}
@@ -478,7 +481,37 @@ func newSession(sessionConfig SessionConfig) (*Session, error) {
 	return session, nil
 }
 
-var actionSessions = 0
+var (
+	actionSessions      = 0
+	activeSessionsMutex sync.Mutex
+)
+
+// incrActiveSessions, decrActiveSessions and getActiveSessions guard the
+// active session counter. It is mutated from pion's ICE state-change
+// callbacks, which run on per-PeerConnection goroutines, and read from the
+// HTTP video broadcaster callbacks, so a bare int is a data race.
+func incrActiveSessions() int {
+	activeSessionsMutex.Lock()
+	defer activeSessionsMutex.Unlock()
+
+	actionSessions++
+	return actionSessions
+}
+
+func decrActiveSessions() int {
+	activeSessionsMutex.Lock()
+	defer activeSessionsMutex.Unlock()
+
+	actionSessions--
+	return actionSessions
+}
+
+func getActiveSessions() int {
+	activeSessionsMutex.Lock()
+	defer activeSessionsMutex.Unlock()
+
+	return actionSessions
+}
 
 func onActiveSessionsChanged() {
 	requestDisplayUpdate(true)
@@ -490,6 +523,9 @@ func onFirstSessionConnected() {
 		StartNtpAudioServer(handleAudioClient)
 	}
 }
+
+// keyboardClearStateKeys is an all-keys-up report; the HID report has six slots.
+var keyboardClearStateKeys = make([]uint8, 6)
 
 func onLastSessionDisconnected() {
 	// keep the native stream running when HTTP /video/stream subscribers are still watching
