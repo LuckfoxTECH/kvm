@@ -12,6 +12,7 @@ import XinHaoSvg from "@assets/second/xinhao.svg?react";
 import { isMobile } from "react-device-detect";
 
 import { useUsbWakeup } from "@/hooks/useUsbWakeup";
+import { useSettingsStore } from "@/hooks/stores";
 import { isKeyboardTapSuppressed } from "@/utils/keyboardTapGuard";
 import Card, { GridCard } from "@components/Card";
 import LoadingSpinner from "@components/LoadingSpinner";
@@ -120,6 +121,13 @@ export function ConnectionFailedOverlay({
                                         }: ConnectionErrorOverlayProps)
 {
   const { $at } = useReactAt();
+  const forceHttp = useSettingsStore(state => state.forceHttp);
+  const canUseTcpFallback = import.meta.env.MODE === "device" && !forceHttp;
+  const switchTransport = (useHttp: boolean) => {
+    // Keep the current origin, scheme and login; reuse the existing HTTP mode.
+    useSettingsStore.getState().setForceHttp(useHttp);
+    window.location.reload();
+  };
   return (
     <AnimatePresence>
       {show && (
@@ -168,25 +176,31 @@ export function ConnectionFailedOverlay({
                       </ul>
                     </AntdCard>
                   </div>
-                  <div className={`flex  w-full justify-between ${isMobile ? "flex-col h-[100px]" : "flex-row"}`}>
+                  <div className="grid w-full grid-cols-1 gap-2">
                     <AntdButton
                       type="primary"
-                      // icon={<ArrowPathIcon />}
                       icon={<SuaXinSvg />}
                       iconPosition={"end"}
-                      onClick={() => setupPeerConnection()}
-                      className={isMobile ? "w-full !h-[40px]" : "w-[49%]"}
+                      onClick={() => {
+                        if (forceHttp) switchTransport(false);
+                        else void setupPeerConnection();
+                      }}
+                      className="w-full"
                     >
-                      {$at("Try again")}
+                      {forceHttp ? $at("Switch back to WebRTC") : $at("Try again")}
                     </AntdButton>
 
-                    {isMobile && <div className="w-full h-[10px]"></div>}
+                    {canUseTcpFallback && (
+                      <AntdButton className="w-full" onClick={() => switchTransport(true)}>
+                        {$at("Connect over TCP")}
+                      </AntdButton>
+                    )}
+
                     <AntdButton
                       href={"https://wiki.luckfox.com/intro"}
                       icon={<TiaoZhuanSvg />}
                       iconPosition={"end"}
-                      onClick={() => setupPeerConnection()}
-                      className={isMobile ? "w-full !h-[40px]" : "w-[49%]"}
+                      className="w-full"
                     >
                       {$at("Troubleshooting Guide")}
                     </AntdButton>
@@ -343,24 +357,21 @@ export function HDMIErrorOverlay({ show, hdmiState }: HDMIErrorOverlayProps) {
                         </ul>
                       </AntdCard>
                     </div>
-                    <div className={`flex  w-full justify-between ${isMobile ? "flex-col h-[100px]" : "flex-row"}`}>
-
+                    <div className="grid w-full grid-cols-1 gap-2">
                       <AntdButton
                         type="primary"
                         icon={<SuaXinSvg />}
                         iconPosition={"end"}
                         onClick={onSendUsbWakeupSignal}
-                        className={isMobile?"w-full !h-[40px]":"w-[49%]"}
+                        className="w-full"
                       >
                         {$at("Try Wakeup")}
                       </AntdButton>
-                      {isMobile&&<div className="w-full h-[10px]"></div>}
-
                       <AntdButton
                         href={"https://wiki.luckfox.com/intro"}
                         iconPosition={"end"}
                         icon={<TiaoZhuanSvg />}
-                        className={isMobile?"w-full !h-[40px]":"w-[49%]"}
+                        className="w-full"
                       >
                         {$at("Learn more")}
                       </AntdButton>
