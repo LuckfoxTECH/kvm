@@ -906,5 +906,7 @@
   "1384e50552": "Verifying...",
   "c59bdac0f7": "Developer mode is required",
   "2f0c9edb4b": "Developer mode required",
-  "cdee7f9090": "The KVM terminal runs a shell on this device. Turn on Developer Mode in Settings > Advanced to use it."
+  "cdee7f9090": "The KVM terminal runs a shell on this device. Turn on Developer Mode in Settings > Advanced to use it.",
+  "f1c138081c": "Connect over TCP",
+  "415fea4883": "Switch back to WebRTC"
 }
