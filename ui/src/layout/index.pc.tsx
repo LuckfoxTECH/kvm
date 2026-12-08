@@ -1036,11 +1036,13 @@ export default function PCHome() {
       return (
         <ConnectionFailedOverlay show={true} setupPeerConnection={setupPeerConnection} />
       );
-    if (forceHttp) return null;
-
+    // The HTTP transport reconnects in the background, so its retry window shows
+    // the same loading overlay as a WebRTC handshake instead of a frozen frame.
     if (isPeerConnectionLoading) {
       return <LoadingConnectionOverlay show={true} text={loadingMessage} />;
     }
+
+    if (forceHttp) return null;
 
     return null;
   }, [

@@ -182,18 +182,26 @@ export function ConnectionFailedOverlay({
                       icon={<SuaXinSvg />}
                       iconPosition={"end"}
                       onClick={() => {
-                        if (forceHttp) switchTransport(false);
+                        // In HTTP mode the stream owns its own reconnect loop, so the
+                        // only thing left to offer is a fresh start of that loop.
+                        if (forceHttp) window.location.reload();
                         else void setupPeerConnection();
                       }}
                       className="w-full"
                     >
-                      {forceHttp ? $at("Switch back to WebRTC") : $at("Try again")}
+                      {forceHttp ? $at("Retry") : $at("Try again")}
                     </AntdButton>
 
-                    {canUseTcpFallback && (
-                      <AntdButton className="w-full" onClick={() => switchTransport(true)}>
-                        {$at("Connect over TCP")}
+                    {forceHttp ? (
+                      <AntdButton className="w-full" onClick={() => switchTransport(false)}>
+                        {$at("Switch back to WebRTC")}
                       </AntdButton>
+                    ) : (
+                      canUseTcpFallback && (
+                        <AntdButton className="w-full" onClick={() => switchTransport(true)}>
+                          {$at("Connect over TCP")}
+                        </AntdButton>
+                      )
                     )}
 
                     <AntdButton
