@@ -1025,8 +1025,13 @@ export default function PCHome() {
     const isDisconnected = peerConnectionState === "disconnected" && !forceHttp;
 
     const isOtherSession = location.pathname.includes("other-session");
+    // The sidebar renders below the z-20 overlay layer and its card takes pointer
+    // events, so an open settings panel would be unreachable while this element is
+    // mounted. Mobile already yields to the sidebar the same way.
+    const hasActiveSidebar = sidebarView !== null;
 
     if (isOtherSession) return null;
+    if (hasActiveSidebar) return null;
     if (peerConnectionState === "connected") return null;
     if (isDisconnected) {
       return <PeerConnectionDisconnectedOverlay show={true} />;
@@ -1053,6 +1058,7 @@ export default function PCHome() {
     peerConnection,
     peerConnectionState,
     setupPeerConnection,
+    sidebarView,
   ]);
 
   const { isDark } = useTheme();
