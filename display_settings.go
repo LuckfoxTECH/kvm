@@ -207,13 +207,14 @@ func toggleDisplayPower() bool {
 // notifyDisplayState tells the web UI whether the panel is lit, so a one click
 // display off button does not go out of sync with the touchscreen.
 func notifyDisplayState(on bool) {
-	if currentSession == nil {
+	session := currentSession.Load()
+	if session == nil {
 		return
 	}
 
 	writeJSONRPCEvent("displayState", map[string]interface{}{
 		"on": on,
-	}, currentSession)
+	}, session)
 }
 
 // displayBacklightPercent converts a hardware brightness level to slider percent.
@@ -260,7 +261,7 @@ func pushBacklightToDisplay(percent int) {
 func notifyBacklightChanged(percent int) {
 	writeJSONRPCEvent("backlightChanged", map[string]interface{}{
 		"max_brightness": percent,
-	}, currentSession)
+	}, currentSession.Load())
 }
 
 // actionFailureTiles maps the one shot actions to the touchscreen tile that
