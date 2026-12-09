@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import dayjs from "dayjs";
 import relativeTime from "dayjs/plugin/relativeTime";
-import { LuEthernetPort, LuTrash2, LuPlus } from "react-icons/lu";
+import { LuChevronDown, LuChevronUp, LuEthernetPort, LuTrash2, LuPlus } from "react-icons/lu";
 import { Button as AntdButton, Select , Input } from "antd";
 import { useReactAt } from "i18n-auto-extractor/react";
 import { isMobile } from "react-device-detect";
@@ -69,6 +69,8 @@ function TimeSyncServerBlock(props: {
 }) {
   const { $at } = useReactAt();
   const [customInput, setCustomInput] = useState("");
+  // Collapsed by default: both blocks are long lists that push the rest of the page away.
+  const [expanded, setExpanded] = useState(false);
   const { title, builtinOptions, selected, customs } = props;
 
   // A missing (null/undefined) selection means "never configured -> use all built-in servers".
@@ -88,121 +90,151 @@ function TimeSyncServerBlock(props: {
     <GridCard>
       <div className="animate-fadeIn p-4 text-black dark:text-white">
         <div className="space-y-3">
-          <h3 className="text-base font-bold text-slate-900 dark:text-white">{title}</h3>
-
-          <div>
-            <div className={`mb-1 ${labelTextClassName}`}>{$at("Built-in servers")}</div>
-            <div
-              className={`overflow-y-auto rounded-sm border ${rowBorder}`}
-              style={{ maxHeight: maxListHeight(builtinOptions.length) }}
-            >
-              {builtinOptions.map((server, index) => (
-                <label
-                  key={server}
-                  className={`flex cursor-pointer items-center gap-x-2 px-3 py-2 ${
-                    index > 0 ? `border-t ${rowBorder}` : ""
-                  }`}
+          <div className="flex items-center justify-between gap-x-2">
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">{title}</h3>
+            <div className="flex items-center gap-x-2">
+              {!expanded && (
+                <span
+                  className={
+                    hasActiveServer
+                      ? "text-xs text-slate-500 dark:text-slate-400"
+                      : "text-xs text-red-600 dark:text-red-400"
+                  }
                 >
-                  <input
-                    type="checkbox"
-                    className="accent-blue-600"
-                    checked={isBuiltinChecked(server)}
-                    onChange={e => props.onToggleBuiltin(server, e.target.checked)}
-                  />
-                  <span className="text-sm font-medium">{server}</span>
-                </label>
-              ))}
+                  {hasActiveServer
+                    ? `${checkedBuiltinCount} ${$at("built-in")} · ${enabledCustomCount} ${$at("custom")}`
+                    : $at("No servers selected")}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => setExpanded(value => !value)}
+                aria-expanded={expanded}
+                aria-label={expanded ? $at("Collapse") : $at("Expand")}
+                className="rounded p-1 text-slate-500 transition-colors hover:bg-slate-500/10 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
+              >
+                {expanded ? <LuChevronUp size={18} /> : <LuChevronDown size={18} />}
+              </button>
             </div>
           </div>
 
-          <div>
-            <div className={`mb-1 ${labelTextClassName}`}>{$at("Custom servers")}</div>
-            <div
-              className={`overflow-y-auto rounded-sm border ${rowBorder}`}
-              style={{ maxHeight: maxListHeight(customCount) }}
-            >
-              {customCount === 0 ? (
-                <div className="px-3 py-2 text-sm italic text-slate-400 dark:text-slate-500">
-                  {$at("No custom servers")}
-                </div>
-              ) : (
-                customs!.map((customServer, index) => (
-                  <div
-                    key={`${customServer.server}-${index}`}
-                    className={`flex items-center gap-x-2 px-3 py-2 ${
+          {expanded && (
+            <>
+            <div>
+              <div className={`mb-1 ${labelTextClassName}`}>{$at("Built-in servers")}</div>
+              <div
+                className={`overflow-y-auto rounded-sm border ${rowBorder}`}
+                style={{ maxHeight: maxListHeight(builtinOptions.length) }}
+              >
+                {builtinOptions.map((server, index) => (
+                  <label
+                    key={server}
+                    className={`flex cursor-pointer items-center gap-x-2 px-3 py-2 ${
                       index > 0 ? `border-t ${rowBorder}` : ""
                     }`}
                   >
-                    <label className="flex flex-1 cursor-pointer items-center gap-x-2">
-                      <input
-                        type="checkbox"
-                        className="accent-blue-600"
-                        checked={customServer.enabled}
-                        onChange={e => props.onToggleCustom(index, e.target.checked)}
-                      />
-                      <span
-                        className={`text-sm font-medium ${
-                          customServer.enabled ? "" : "text-slate-400 line-through dark:text-slate-500"
-                        }`}
-                      >
-                        {customServer.server}
-                      </span>
-                    </label>
-                    <button
-                      type="button"
-                      title={$at("Delete")}
-                      className="text-slate-400 transition-colors hover:text-red-500 dark:text-slate-500"
-                      onClick={() => props.onRemoveCustom(index)}
-                    >
-                      <LuTrash2 size={16} />
-                    </button>
+                    <input
+                      type="checkbox"
+                      className="accent-blue-600"
+                      checked={isBuiltinChecked(server)}
+                      onChange={e => props.onToggleBuiltin(server, e.target.checked)}
+                    />
+                    <span className="text-sm font-medium">{server}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <div className={`mb-1 ${labelTextClassName}`}>{$at("Custom servers")}</div>
+              <div
+                className={`overflow-y-auto rounded-sm border ${rowBorder}`}
+                style={{ maxHeight: maxListHeight(customCount) }}
+              >
+                {customCount === 0 ? (
+                  <div className="px-3 py-2 text-sm italic text-slate-400 dark:text-slate-500">
+                    {$at("No custom servers")}
                   </div>
-                ))
-              )}
+                ) : (
+                  customs!.map((customServer, index) => (
+                    <div
+                      key={`${customServer.server}-${index}`}
+                      className={`flex items-center gap-x-2 px-3 py-2 ${
+                        index > 0 ? `border-t ${rowBorder}` : ""
+                      }`}
+                    >
+                      <label className="flex flex-1 cursor-pointer items-center gap-x-2">
+                        <input
+                          type="checkbox"
+                          className="accent-blue-600"
+                          checked={customServer.enabled}
+                          onChange={e => props.onToggleCustom(index, e.target.checked)}
+                        />
+                        <span
+                          className={`text-sm font-medium ${
+                            customServer.enabled ? "" : "text-slate-400 line-through dark:text-slate-500"
+                          }`}
+                        >
+                          {customServer.server}
+                        </span>
+                      </label>
+                      <button
+                        type="button"
+                        title={$at("Delete")}
+                        className="text-slate-400 transition-colors hover:text-red-500 dark:text-slate-500"
+                        onClick={() => props.onRemoveCustom(index)}
+                      >
+                        <LuTrash2 size={16} />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
             </div>
-          </div>
 
-          {!hasActiveServer && (
-            <div className="rounded-sm border border-red-500/60 bg-red-50/60 px-3 py-2 text-sm text-red-600 dark:border-red-500/40 dark:bg-red-900/20 dark:text-red-400">
-              {$at("No servers selected, time synchronization will fail")}
+            {!hasActiveServer && (
+              <div className="rounded-sm border border-red-500/60 bg-red-50/60 px-3 py-2 text-sm text-red-600 dark:border-red-500/40 dark:bg-red-900/20 dark:text-red-400">
+                {$at("No servers selected, time synchronization will fail")}
+              </div>
+            )}
+
+            <div className="flex items-center gap-x-2">
+              <Input
+                type="text"
+                value={customInput}
+                onChange={e => setCustomInput(e.target.value)}
+                onPressEnter={() => {
+                  const value = customInput.trim();
+                  if (!value) return;
+                  props.onAddCustom(value);
+                  setCustomInput("");
+                }}
+                placeholder={$at("Add custom server")}
+                className="!h-[36px] flex-1"
+              />
+              <AntdButton
+                type="primary"
+                className="!h-[36px]"
+                disabled={!customInput.trim()}
+                icon={<LuPlus size={16} />}
+                onClick={() => {
+                  const value = customInput.trim();
+                  if (!value) return;
+                  props.onAddCustom(value);
+                  setCustomInput("");
+                }}
+              >
+                {$at("Add")}
+              </AntdButton>
             </div>
+
+            <div>
+              <AntdButton className={GREEN_ACTION_BUTTON_CLASSNAME} onClick={props.onReset}>
+                {$at("Restore built-in defaults")}
+              </AntdButton>
+            </div>
+            </>
           )}
-
-          <div className="flex items-center gap-x-2">
-            <Input
-              type="text"
-              value={customInput}
-              onChange={e => setCustomInput(e.target.value)}
-              onPressEnter={() => {
-                const value = customInput.trim();
-                if (!value) return;
-                props.onAddCustom(value);
-                setCustomInput("");
-              }}
-              placeholder={$at("Add custom server")}
-              className="!h-[36px] flex-1"
-            />
-            <AntdButton
-              type="primary"
-              className="!h-[36px]"
-              disabled={!customInput.trim()}
-              icon={<LuPlus size={16} />}
-              onClick={() => {
-                const value = customInput.trim();
-                if (!value) return;
-                props.onAddCustom(value);
-                setCustomInput("");
-              }}
-            >
-              {$at("Add")}
-            </AntdButton>
-          </div>
-
-          <div>
-            <AntdButton className={GREEN_ACTION_BUTTON_CLASSNAME} onClick={props.onReset}>
-              {$at("Restore built-in defaults")}
-            </AntdButton>
-          </div>
         </div>
       </div>
     </GridCard>

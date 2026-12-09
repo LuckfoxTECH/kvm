@@ -35,12 +35,13 @@ import {
 } from "./configTemplates";
 import { LocalDevice } from "@/layout/index.pc";
 import { SettingsItem } from "@components/Settings/SettingsView";
-import { useVpnStore, useLocalAuthModalStore } from "@/hooks/stores";
+import { useVpnStore, useLocalAuthModalStore, useSettingsStore } from "@/hooks/stores";
 import { LogDialog } from "@components/LogDialog";
 import { Dialog } from "@/layout/components_setting/access/auth";
 import AutoHeight from "@components/AutoHeight";
 import FirewallSettings from "./FirewallSettings";
 import WebRtcServersSettings from "./WebRtcServers";
+import WebRtcUdpPorts from "./WebRtcUdpPorts";
 import LoadingSpinner from "@components/LoadingSpinner";
 
 export interface TailScaleResponse {
@@ -218,6 +219,7 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
   const { $at }= useReactAt();
   const loaderData = useLoaderData() as LocalDevice | null;
   const { setModalView } = useLocalAuthModalStore();
+  const settings = useSettingsStore();
   const [send] = useJsonRpc();
 
   const [dataLoaded, setDataLoaded] = useState(false);
@@ -2085,6 +2087,22 @@ function AccessContent({ setOpenDialog }: { setOpenDialog: (open: boolean) => vo
               description={$at("Manage the mode of local access to the device")}
             />
             <>
+              <SettingsItem
+                title={$at("Force HTTP Transmission")}
+                description={$at("Force using HTTP for video streaming instead of WebRTC")}
+                noCol
+              >
+                <Checkbox
+                  checked={settings.forceHttp}
+                  onChange={e => {
+                    settings.setForceHttp(e.target.checked);
+                    window.location.reload();
+                  }}
+                />
+              </SettingsItem>
+
+              <WebRtcUdpPorts />
+
               <SettingsItem
                 title={$at("HTTPS Mode")}
                 description={$at("Configure secure HTTPS access to your device")}

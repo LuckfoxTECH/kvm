@@ -22,6 +22,7 @@ import (
 	"kvm/internal/hidrpc"
 	"kvm/internal/mcp"
 	"kvm/internal/usbgadget"
+	"kvm/internal/webrtcudp"
 )
 
 type JSONRPCRequest struct {
@@ -1410,13 +1411,19 @@ type RtcServersConfig struct {
 	STUN        string       `json:"stun"`
 	DefaultSTUN string       `json:"defaultStun"`
 	TurnServers []TurnServer `json:"turnServers"`
+	// A zero range means the UDP transport picks dynamic ports.
+	UDPPortMin uint16 `json:"udpPortMin"`
+	UDPPortMax uint16 `json:"udpPortMax"`
 }
 
 func rpcGetRtcServersConfig() (RtcServersConfig, error) {
+	ports := config.webRTCUDPPorts()
 	return RtcServersConfig{
 		STUN:        config.STUN,
 		DefaultSTUN: DefaultSTUN,
 		TurnServers: config.TurnServers,
+		UDPPortMin:  ports.Min,
+		UDPPortMax:  ports.Max,
 	}, nil
 }
 
@@ -1435,6 +1442,27 @@ func rpcSetTurnServers(params SetTurnServersParams) error {
 		config.TurnServers = []TurnServer{}
 	}
 	return SaveConfig()
+}
+
+type SetWebRTCUDPPortsParams struct {
+	Min uint16 `json:"min"`
+	Max uint16 `json:"max"`
+}
+
+// rpcSetWebRTCUDPPorts stores the UDP port range. The range is bound when the
+// transport starts, so the caller must restart the device for it to take effect.
+func rpcSetWebRTCUDPPorts(params SetWebRTCUDPPortsParams) error {
+	ports := webrtcudp.Ports{Min: params.Min, Max: params.Max}
+	if err := ports.Validate(); err != nil {
+		return err
+	}
+
+	configLock.Lock()
+	defer configLock.Unlock()
+
+	config.WebRTCUDPPortMin = webRTCUDPPort(params.Min)
+	config.WebRTCUDPPortMax = webRTCUDPPort(params.Max)
+	return saveConfigLocked()
 }
 
 type IceServerJSON struct {
@@ -2684,6 +2712,7 @@ var rpcHandlers = map[string]RPCHandler{
 	"getRtcServersConfig":      {Func: rpcGetRtcServersConfig},
 	"setStunServer":            {Func: rpcSetStunServer, Params: []string{"stun"}},
 	"setTurnServers":           {Func: rpcSetTurnServers, Params: []string{"params"}},
+	"setWebRTCUDPPorts":        {Func: rpcSetWebRTCUDPPorts, Params: []string{"params"}},
 	"getIceServers":            {Func: rpcGetIceServers},
 	"setDisplayRotation":       {Func: rpcSetDisplayRotation, Params: []string{"params"}},
 	"getDisplayRotation":       {Func: rpcGetDisplayRotation},
