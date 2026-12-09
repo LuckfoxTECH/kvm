@@ -82,7 +82,7 @@ export default function WebRtcServersSettings() {
       <SettingsItem
         title={$at("STUN Server")}
         description={$at("Public STUN server for NAT traversal")}
-        noCol
+        className="!flex-col !items-stretch gap-y-3"
       >
         <div className="flex w-full max-w-2xl flex-col gap-2 sm:flex-row">
           <InputField

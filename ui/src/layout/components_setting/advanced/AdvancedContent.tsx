@@ -602,21 +602,6 @@ export default function SettingsAdvanced() {
         )}
 
         <SettingsItem
-          title={$at("Force HTTP Transmission")}
-          badge="Experimental"
-          description={$at("Force using HTTP for video streaming instead of WebRTC")}
-          noCol
-        >
-          <Checkbox
-            checked={settings.forceHttp}
-            onChange={e => {
-              settings.setForceHttp(e.target.checked);
-              window.location.reload();
-            }}
-          />
-        </SettingsItem>
-
-        <SettingsItem
           title={$at("Reboot System")}
           description={$at("Restart the device system")}
         >

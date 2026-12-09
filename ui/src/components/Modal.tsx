@@ -15,12 +15,12 @@ const Modal = React.memo(function Modal({
   onClose: () => void;
 }) {
   return (
-    <Dialog open={open} onClose={onClose} className="relative z-20">
+    <Dialog open={open} onClose={onClose} className="relative z-[9000]">
       <DialogBackdrop
         transition
         className="fixed inset-0 bg-gray-500/75 transition-opacity data-closed:opacity-0 data-enter:duration-500 data-leave:duration-200 data-enter:ease-out data-leave:ease-in dark:bg-slate-900/90"
       />
-      <div className="fixed inset-0 z-20 w-screen overflow-y-auto" style={{
+      <div className="fixed inset-0 z-[9000] w-screen overflow-y-auto" style={{
         scrollbarGutter: 'stable'
       }}>
         {/* TODO: This doesn't work well with other-sessions */}
