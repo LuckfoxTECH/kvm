@@ -5,12 +5,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net"
 	"strings"
 	"sync"
 	"time"
 
 	"kvm/internal/logging"
 	"kvm/internal/usbgadget"
+	"kvm/internal/webrtcudp"
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
@@ -269,6 +271,35 @@ func (s *Session) ExchangeOffer(offerStr string) (string, error) {
 	return base64.StdEncoding.EncodeToString(localDescription), nil
 }
 
+// Assigned once by Main, before publishing the signaling handlers.
+var webRTCUDPTransport *webrtcudp.Transport
+
+var errInvalidWebRTCUDPPort = errors.New("invalid WebRTC UDP port: webrtc_udp_port_min and webrtc_udp_port_max must be integers from 0 to 65535")
+
+// Unlike a bare uint16, this rejects explicit JSON null as well as overflow
+// and other non-integer values. Omitted fields still default to zero.
+type webRTCUDPPort uint16
+
+func (p *webRTCUDPPort) UnmarshalJSON(raw []byte) error {
+	var value *uint16
+	if err := json.Unmarshal(raw, &value); err != nil || value == nil {
+		return errInvalidWebRTCUDPPort
+	}
+	*p = webRTCUDPPort(*value)
+	return nil
+}
+
+// Embedded in Config so these are optional top-level fields in the existing
+// config file and in the raw JSON editor.
+type webRTCUDPConfig struct {
+	WebRTCUDPPortMin webRTCUDPPort `json:"webrtc_udp_port_min,omitempty"`
+	WebRTCUDPPortMax webRTCUDPPort `json:"webrtc_udp_port_max,omitempty"`
+}
+
+func (c webRTCUDPConfig) webRTCUDPPorts() webrtcudp.Ports {
+	return webrtcudp.Ports{Min: uint16(c.WebRTCUDPPortMin), Max: uint16(c.WebRTCUDPPortMax)}
+}
+
 func newSession(sessionConfig SessionConfig) (*Session, error) {
 	configLock.Lock()
 	revoked, authorized := localSessionRevocation(sessionConfig.authSession)
@@ -276,15 +307,6 @@ func newSession(sessionConfig SessionConfig) (*Session, error) {
 	if !authorized {
 		return nil, errors.New("local authentication session expired")
 	}
-
-	webrtcSettingEngine := webrtc.SettingEngine{
-		LoggerFactory: logging.GetPionDefaultLoggerFactory(),
-	}
-	webrtcSettingEngine.SetNetworkTypes([]webrtc.NetworkType{
-		webrtc.NetworkTypeUDP4,
-		webrtc.NetworkTypeUDP6,
-	})
-	//iceServer := webrtc.ICEServer{}
 
 	var scopedLogger *zerolog.Logger
 	if sessionConfig.Logger != nil {
@@ -294,9 +316,23 @@ func newSession(sessionConfig SessionConfig) (*Session, error) {
 		scopedLogger = webrtcLogger
 	}
 
+	// The shared transport owns the UDP sockets and the port policy. Each session
+	// takes a copy so the address mapping below only applies to this session.
+	settingEngine := webRTCUDPTransport.SettingEngine()
+
+	// When the browser reached the device through another IPv4 address (NAT that forwards the same UDP
+	// port), advertise the host candidates with that address while still listening on the interface
+	// address. This only applies to the session that came in through that address; direct access to
+	// the device's own address is unchanged. (pion/webrtc v4.0 has no ICEAddressRewriteRules, so the
+	// 1:1 address mapping is used.)
+	if externalIP := net.ParseIP(sessionConfig.LocalIP); externalIP != nil && externalIP.To4() != nil {
+		settingEngine.SetNAT1To1IPs([]string{externalIP.String()}, webrtc.ICECandidateTypeHost)
+		scopedLogger.Info().Str("externalIP", externalIP.String()).Msg("advertising the browser-facing address for this session")
+	}
+
 	iceServers := buildICEServers()
 
-	api := webrtc.NewAPI(webrtc.WithSettingEngine(webrtcSettingEngine))
+	api := webrtc.NewAPI(webrtc.WithSettingEngine(settingEngine))
 	peerConnection, err := api.NewPeerConnection(webrtc.Configuration{
 		ICEServers: iceServers,
 	})
@@ -523,9 +559,6 @@ func onFirstSessionConnected() {
 		StartNtpAudioServer(handleAudioClient)
 	}
 }
-
-// keyboardClearStateKeys is an all-keys-up report; the HID report has six slots.
-var keyboardClearStateKeys = make([]uint8, 6)
 
 func onLastSessionDisconnected() {
 	// keep the native stream running when HTTP /video/stream subscribers are still watching

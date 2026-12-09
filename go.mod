@@ -15,6 +15,7 @@ require (
 	github.com/gwatts/rootcerts v0.0.0-20240401182218-3ab9db955caf
 	github.com/hanwen/go-fuse/v2 v2.8.0
 	github.com/mark3labs/mcp-go v0.52.0
+	github.com/pion/ice/v4 v4.0.10
 	github.com/pion/logging v0.2.3
 	github.com/pion/mdns/v2 v2.0.7
 	github.com/pion/rtp v1.8.18
@@ -65,7 +66,6 @@ require (
 	github.com/pilebones/go-udev v0.9.0 // indirect
 	github.com/pion/datachannel v1.5.10 // indirect
 	github.com/pion/dtls/v3 v3.0.6 // indirect
-	github.com/pion/ice/v4 v4.0.10 // indirect
 	github.com/pion/interceptor v0.1.40 // indirect
 	github.com/pion/randutil v0.1.0 // indirect
 	github.com/pion/rtcp v1.2.15 // indirect

@@ -8,9 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/http/pprof"
+	"net/netip"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -472,11 +475,56 @@ func handleLocalWebRTCSignal(c *gin.Context) {
 		return
 	}
 
-	err = handleWebRTCSignalWsMessages(wsCon, source, connectionID, cookieValue(c, "authToken"), &scopedLogger)
+	// The address the browser used to reach this device, taken from the Host header. When it is not one
+	// of the device's own addresses (for example a NAT address with a port forward), the WebRTC session
+	// advertises it, because that is the only address the browser can reach the media through.
+	externalIP := externalIPFromHost(c.Request.Host, ownIPAddrs())
+	if externalIP != "" {
+		scopedLogger.Info().Str("externalIP", externalIP).Msg("browser reached the device through a different address")
+	}
+	err = handleWebRTCSignalWsMessages(wsCon, source, connectionID, cookieValue(c, "authToken"), externalIP, &scopedLogger)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
+}
+
+// ownIPAddrs returns the IP addresses configured on the device's network interfaces.
+// It returns nil when the interfaces cannot be read.
+func ownIPAddrs() []netip.Addr {
+	ifaceAddrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil
+	}
+	addrs := make([]netip.Addr, 0, len(ifaceAddrs))
+	for _, ifaceAddr := range ifaceAddrs {
+		ipNet, ok := ifaceAddr.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		if addr, ok := netip.AddrFromSlice(ipNet.IP); ok {
+			addrs = append(addrs, addr.Unmap())
+		}
+	}
+	return addrs
+}
+
+// externalIPFromHost returns the IPv4 address in host (a Host header, with or without a port)
+// when it is not one of the device's own addresses. A hostname, an IPv6 literal, one of the
+// device's own addresses, an unknown set of own addresses or an invalid header give "".
+//
+// A browser that opens the local web UI through a NAT address (for example a port forward on a
+// router) can only reach the KVM through that address, so it is passed on to the WebRTC session
+// and advertised there. Direct access (own address or hostname) is unchanged.
+func externalIPFromHost(host string, ownAddrs []netip.Addr) string {
+	if hostOnly, _, err := net.SplitHostPort(host); err == nil {
+		host = hostOnly
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil || !addr.Is4() || len(ownAddrs) == 0 || slices.Contains(ownAddrs, addr) {
+		return ""
+	}
+	return addr.String()
 }
 
 func handleWebRTCSignalWsMessages(
@@ -484,6 +532,7 @@ func handleWebRTCSignalWsMessages(
 	source string,
 	connectionID string,
 	authSession string,
+	localExternalIP string,
 	scopedLogger *zerolog.Logger,
 ) error {
 	runCtx, cancelRun := context.WithCancel(context.Background())
@@ -587,6 +636,13 @@ func handleWebRTCSignalWsMessages(
 
 			if req.OidcGoogle != "" {
 				l.Info().Str("oidcGoogle", req.OidcGoogle).Msg("new session request with OIDC Google")
+			}
+
+			// The local UI does not send the ip field. When the browser reached the device through a
+			// different address, the session must advertise that address; it is derived from the Host
+			// header above, so a client-sent value is never used for local sessions.
+			if localExternalIP != "" {
+				req.IP = localExternalIP
 			}
 
 			metricConnectionSessionRequestCount.WithLabelValues(sourceType, source).Inc()
