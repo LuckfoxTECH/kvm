@@ -1259,7 +1259,7 @@ func rpcSetUsbEmulationState(enabled bool) error {
 		}
 
 		checkUSBState()
-		writeJSONRPCEvent("usbEmulationState", false, currentSession)
+		writeJSONRPCEvent("usbEmulationState", false, currentSession.Load())
 		return nil
 	}
 
@@ -1284,7 +1284,7 @@ func rpcSetUsbEmulationState(enabled bool) error {
 		return err
 	}
 	checkUSBState()
-	writeJSONRPCEvent("usbEmulationState", true, currentSession)
+	writeJSONRPCEvent("usbEmulationState", true, currentSession.Load())
 	return nil
 }
 

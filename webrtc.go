@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"kvm/internal/logging"
 	"kvm/internal/usbgadget"
 	"kvm/internal/webrtcudp"
 
@@ -473,11 +472,10 @@ func newSession(sessionConfig SessionConfig) (*Session, error) {
 		if connectionState == webrtc.ICEConnectionStateClosed {
 			scopedLogger.Debug().Msg("ICE Connection State is closed, unmounting virtual media")
 			session.closeSignals()
-			if session == currentSession {
-				// No key-up is coming from this browser. Guarded on
-				// currentSession so a handover doesn't clear the new one's keys.
+			// No key-up is coming from this browser. Guarded on the pointer still
+			// holding this session so a handover doesn't clear the new one's keys.
+			if currentSession.CompareAndSwap(session, nil) {
 				_ = rpcKeyboardReport(0, keyboardClearStateKeys)
-				currentSession = nil
 			}
 			if session.shouldUmountVirtualMedia {
 				err := unmountImage(false)

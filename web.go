@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"kvm/internal/logging"
@@ -296,7 +297,9 @@ func setupRouter() *gin.Engine {
 	return r
 }
 
-var currentSession *Session
+// Written by the signaling handlers and read from pion callbacks, gadget callbacks and
+// video/audio goroutines, so it is loaded through an atomic pointer rather than read bare.
+var currentSession atomic.Pointer[Session]
 
 var (
 	currentHTTPSessionID    string
@@ -327,15 +330,14 @@ func handleWebRTCSession(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err})
 		return
 	}
-	if currentSession != nil {
-		writeJSONRPCEvent("otherSessionConnected", nil, currentSession)
-		peerConn := currentSession.peerConnection
+	if previous := currentSession.Swap(session); previous != nil {
+		writeJSONRPCEvent("otherSessionConnected", nil, previous)
+		peerConn := previous.peerConnection
 		go func() {
 			time.Sleep(1 * time.Second)
 			_ = peerConn.Close()
 		}()
 	}
-	currentSession = session
 	c.JSON(http.StatusOK, gin.H{"sd": sd})
 }
 
@@ -669,13 +671,14 @@ func handleWebRTCSignalWsMessages(
 
 			l.Info().Str("data", fmt.Sprintf("%v", candidate)).Msg("unmarshalled incoming ICE candidate")
 
-			if currentSession == nil {
+			current := currentSession.Load()
+			if current == nil {
 				l.Warn().Msg("no current session, skipping incoming ICE candidate")
 				continue
 			}
 
 			l.Info().Str("data", fmt.Sprintf("%v", candidate)).Msg("adding incoming ICE candidate to current session")
-			if err = currentSession.peerConnection.AddICECandidate(candidate); err != nil {
+			if err = current.peerConnection.AddICECandidate(candidate); err != nil {
 				l.Warn().Str("error", err.Error()).Msg("failed to add incoming ICE candidate to our peer connection")
 			}
 		}
@@ -1759,9 +1762,9 @@ func handleSessionRequest(
 		_ = wsjson.Write(context.Background(), c, gin.H{"error": err})
 		return err
 	}
-	if currentSession != nil {
-		writeJSONRPCEvent("otherSessionConnected", nil, currentSession)
-		peerConn := currentSession.peerConnection
+	if previous := currentSession.Swap(session); previous != nil {
+		writeJSONRPCEvent("otherSessionConnected", nil, previous)
+		peerConn := previous.peerConnection
 		go func() {
 			time.Sleep(1 * time.Second)
 			_ = peerConn.Close()
@@ -1770,7 +1773,6 @@ func handleSessionRequest(
 
 	logger.Info().Interface("session", session).Msg("new session accepted")
 	logger.Trace().Interface("session", session).Msg("new session accepted")
-	currentSession = session
 	_ = wsjson.Write(context.Background(), c, gin.H{"type": "answer", "data": sd})
 	return nil
 }
