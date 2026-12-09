@@ -56,7 +56,7 @@ import { BarsHotZones, useBarsAutoHide } from "@/layout/core/bar_autohide";
 import { useTheme } from "@/layout/contexts/ThemeContext";
 
 
-import { useApplyLanguage } from "@/hooks/useLanguagePacks";
+import { useApplyLanguage, useDeviceLanguageBootstrap } from "@/hooks/useLanguagePacks";
 interface LocalLoaderResp {
   authMode: "password" | "noPassword" | null;
   totpEnabled?: boolean;
@@ -1065,6 +1065,9 @@ export default function PCHome() {
 
   const language = useSettingsStore(state => state.language);
   const applyLanguage = useApplyLanguage();
+  // The device config owns the language choice, so a browser with an empty
+  // profile still opens in the configured one.
+  useDeviceLanguageBootstrap();
   // Initialize Language
   useEffect(() => {
     void applyLanguage(language);

@@ -202,7 +202,7 @@ export default function LanguagePackManage(props: LanguagePackManageProps) {
         <p className="text-xs text-slate-500 dark:text-slate-400">
           {$at("User packs are stored on the device in")}{" "}
           <code className="rounded bg-slate-100 px-1 py-0.5 dark:bg-slate-800">
-            /userdata/picokvm/languages/&lt;code&gt;.json
+            /userdata/picokvm/language-packs/&lt;code&gt;.json
           </code>
         </p>
       </div>

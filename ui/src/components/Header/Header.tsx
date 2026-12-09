@@ -17,7 +17,7 @@ import { clearDevUnlockTicket } from "@/utils/devModeUnlock";
 import { SelectMenuBasic } from "../SelectMenuBasic";
 import api from "../../api";
 import { LinkButton } from "../Button";
-import { useApplyLanguage, useLanguagePacks } from "@/hooks/useLanguagePacks";
+import { saveUILanguage, useApplyLanguage, useLanguagePacks } from "@/hooks/useLanguagePacks";
 
 interface NavbarProps {
   isLoggedIn: boolean;
@@ -69,6 +69,9 @@ export default function DashboardNavbar({
 
   const handleLangChange = (lang: string) => {
       setLanguage(lang)
+      // Persist on the device too: a browser that never visited before has no
+      // localStorage to learn the choice from.
+      void saveUILanguage(lang).catch(() => {});
   };
 
   // The dictionary comes from one shared resolver, so an uploaded pack keeps

@@ -196,6 +196,10 @@ func setupRouter() *gin.Engine {
 	// We use this to determine if the device is setup
 	r.GET("/device/status", handleDeviceStatus)
 
+	// The interface language, dictionary included, for clients that have no
+	// session yet: the login page must be readable before it can authenticate.
+	r.GET("/ui-language", handleUILanguageBootstrap)
+
 	// We use this to provide the UI with the device configuration
 	//r.GET("/device/ui-config.js", handleDeviceUIConfig)
 
@@ -283,11 +287,14 @@ func setupRouter() *gin.Engine {
 
 		// UI language packs: uploaded JSON files that extend the interface
 		// language beyond the built-in en/zh dictionaries. Storage lives in
-		// /userdata/picokvm/languages, see language.go.
+		// /userdata/picokvm/language-packs, see language.go.
 		protected.GET("/language-packs", handleLanguagePackList)
 		protected.GET("/language-packs/:code", handleLanguagePackGet)
 		protected.POST("/language-packs", handleLanguagePackUpload)
 		protected.DELETE("/language-packs/:code", handleLanguagePackDelete)
+		// Persisting the choice is what makes a fresh browser open in the right
+		// language; the public read side is /ui-language above.
+		protected.POST("/ui-language", handleUILanguageSet)
 		protected.GET("/terminal/ws", devModeRequiredMiddleware(), handleTerminalWS)
 		protected.GET("/serial/ws", handleSerialWS)
 		protected.GET("/video/stream", handleVideoStream)
