@@ -8,8 +8,7 @@ import { DEVICE_API } from "@/ui.config";
 import { ThemeMode, useTheme } from "@/layout/contexts/ThemeContext";
 import { useSettingsStore } from "@/hooks/stores";
 
-import enJSON from '../../locales/en.json';
-import zhJSON from '../../locales/zh.json';
+import { useApplyLanguage } from "@/hooks/useLanguagePacks";
 
 export const useLocalAuthLogic = () => {
   const { $at } = useReactAt();
@@ -105,18 +104,21 @@ export const useThemeSettings = () => {
 };
 
 export const useLanguageSettings = () => {
-  const { $at, setCurrentLang } = useReactAt();
+  const { $at } = useReactAt();
   const language = useSettingsStore(state => state.language);
   const setLanguageInStore = useSettingsStore(state => state.setLanguage);
+  const applyLanguage = useApplyLanguage();
 
+  // An uploaded pack is fetched here as well, so the login page does not drop
+  // back to English. The pack endpoint needs auth, so before login the resolver
+  // answers from the dictionary cached while the user was signed in.
   useEffect(() => {
-    setCurrentLang(language, language === 'en' ? enJSON : zhJSON);
-  }, [language, setCurrentLang]);
+    void applyLanguage(language);
+  }, [language, applyLanguage]);
 
   const handleLanguageChange = useCallback((value: string) => {
     setLanguageInStore(value);
-    setCurrentLang(value, value === 'en' ? enJSON : zhJSON);
-  }, [setLanguageInStore, setCurrentLang]);
+  }, [setLanguageInStore]);
 
   return {
     $at,

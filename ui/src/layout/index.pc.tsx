@@ -56,8 +56,7 @@ import { BarsHotZones, useBarsAutoHide } from "@/layout/core/bar_autohide";
 import { useTheme } from "@/layout/contexts/ThemeContext";
 
 
-import enJSON from '../locales/en.json';
-import zhJSON from '../locales/zh.json';
+import { useApplyLanguage } from "@/hooks/useLanguagePacks";
 interface LocalLoaderResp {
   authMode: "password" | "noPassword" | null;
   totpEnabled?: boolean;
@@ -1065,11 +1064,11 @@ export default function PCHome() {
   const { barsVisible, showBars, revealBars, scheduleHideBars } = useBarsAutoHide();
 
   const language = useSettingsStore(state => state.language);
-  const { setCurrentLang } = useReactAt();
+  const applyLanguage = useApplyLanguage();
   // Initialize Language
   useEffect(() => {
-    setCurrentLang(language, language === 'en' ? enJSON : zhJSON);
-  }, [language, setCurrentLang]);
+    void applyLanguage(language);
+  }, [language, applyLanguage]);
 
   return (
     <FeatureFlagProvider appVersion={appVersion}>

@@ -280,6 +280,14 @@ func setupRouter() *gin.Engine {
 		protected.GET("/storage/sd-download", handleSDDownloadHttp)
 		protected.POST("/api/rpc", handleRpcRequest)
 		protected.GET("/api/ice-servers", handleGetIceServers)
+
+		// UI language packs: uploaded JSON files that extend the interface
+		// language beyond the built-in en/zh dictionaries. Storage lives in
+		// /userdata/picokvm/languages, see language.go.
+		protected.GET("/language-packs", handleLanguagePackList)
+		protected.GET("/language-packs/:code", handleLanguagePackGet)
+		protected.POST("/language-packs", handleLanguagePackUpload)
+		protected.DELETE("/language-packs/:code", handleLanguagePackDelete)
 		protected.GET("/terminal/ws", devModeRequiredMiddleware(), handleTerminalWS)
 		protected.GET("/serial/ws", handleSerialWS)
 		protected.GET("/video/stream", handleVideoStream)
