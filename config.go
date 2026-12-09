@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -89,6 +90,7 @@ func (m *KeyboardMacro) Validate() error {
 }
 
 type Config struct {
+	webRTCUDPConfig
 	STUN                 string       `json:"stun"`
 	TurnServers          []TurnServer `json:"turn_servers"`
 	JigglerEnabled       bool         `json:"jiggler_enabled"`
@@ -514,13 +516,13 @@ func writeRawConfig(path string, raw json.RawMessage) error {
 	return nil
 }
 
-func LoadConfig() {
+func LoadConfig() error {
 	configLock.Lock()
 	defer configLock.Unlock()
 
 	if config != nil {
 		logger.Debug().Msg("config already loaded, skipping")
-		return
+		return nil
 	}
 
 	if defaultConfig.UsbConfig.SerialNumber == "" {
@@ -532,38 +534,16 @@ func LoadConfig() {
 		}
 	}
 	loadedConfig := *defaultConfig
+	loaded, savedMigration, err := loadConfigFile(configPath, &loadedConfig)
+	if err != nil {
+		return err
+	}
 	config = &loadedConfig
-
-	rawData, err := os.ReadFile(configPath)
-	if err != nil {
-		logger.Debug().Msg("config file does not exist, using default")
-		return
+	if !loaded {
+		return nil
 	}
-
-	migrated, didMigrate, err := runMigrations(json.RawMessage(rawData))
-	if err != nil {
-		logger.Warn().Err(err).Msg("config migration failed, preserving corrupt file")
-		corruptPath := configPath + ".corrupt"
-		_ = os.Rename(configPath, corruptPath)
-		logger.Info().Str("corrupt_path", corruptPath).Msg("corrupt config preserved for diagnosis")
-		return
-	}
-
-	if didMigrate {
-		if writeErr := writeRawConfig(configPath, migrated); writeErr != nil {
-			logger.Warn().Err(writeErr).Msg("failed to write migrated config, continuing with in-memory version")
-		} else {
-			logger.Info().Msg("migrated config saved to disk")
-			SyncConfigSD(false)
-		}
-	}
-
-	if err := json.Unmarshal(migrated, &loadedConfig); err != nil {
-		logger.Warn().Err(err).Msg("config file JSON parsing failed, preserving corrupt file")
-		corruptPath := configPath + ".corrupt"
-		_ = os.Rename(configPath, corruptPath)
-		logger.Info().Str("corrupt_path", corruptPath).Msg("corrupt config preserved for diagnosis")
-		return
+	if savedMigration {
+		SyncConfigSD(false)
 	}
 
 	if loadedConfig.UsbConfig == nil {
@@ -591,14 +571,75 @@ func LoadConfig() {
 		loadedConfig.TurnServers = []TurnServer{}
 	}
 
-	config = &loadedConfig
-
 	// Load serial port settings from config
 	loadSerialSettingsFromConfig()
 
 	logging.GetRootLogger().UpdateLogLevel(config.DefaultLogLevel)
 
 	logger.Info().Str("path", configPath).Msg("config loaded")
+	return nil
+}
+
+func loadConfigFile(path string, cfg *Config) (loaded, savedMigration bool, err error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			return false, false, fmt.Errorf("read config: %w", err)
+		}
+		logger.Debug().Msg("config file does not exist, using default")
+		return false, false, nil
+	}
+
+	// Validate the new fields before migrating or writing anything. A bad
+	// port setting must not be renamed away and become dynamic on the next boot.
+	var udpConfig *webRTCUDPConfig
+	err = json.Unmarshal(raw, &udpConfig)
+	if errors.Is(err, errInvalidWebRTCUDPPort) {
+		return false, false, err
+	}
+	if udpConfig == nil {
+		// Guard the migrations, which expect a JSON object and not null.
+		if err == nil {
+			return false, false, errors.New("expected a config JSON object")
+		}
+		udpConfig = &webRTCUDPConfig{}
+	}
+	ports := udpConfig.webRTCUDPPorts()
+	if portErr := ports.Validate(); portErr != nil {
+		return false, false, portErr
+	}
+
+	if err == nil {
+		var migrated json.RawMessage
+		var didMigrate bool
+		migrated, didMigrate, err = runMigrations(raw)
+		if err == nil {
+			err = json.Unmarshal(migrated, cfg)
+		}
+		if err == nil {
+			if err := cfg.webRTCUDPPorts().Validate(); err != nil {
+				return false, false, err
+			}
+			if didMigrate {
+				if writeErr := writeRawConfig(path, migrated); writeErr != nil {
+					logger.Warn().Err(writeErr).Msg("failed to write migrated config, continuing with in-memory version")
+				} else {
+					logger.Info().Msg("migrated config saved to disk")
+					savedMigration = true
+				}
+			}
+			return true, savedMigration, nil
+		}
+	}
+
+	if ports.Min != 0 {
+		return false, false, errors.New("invalid configuration with restricted WebRTC UDP ports; correct the config file before restarting")
+	}
+	logger.Warn().Err(err).Msg("config file parsing or migration failed, preserving corrupt file")
+	corruptPath := path + ".corrupt"
+	_ = os.Rename(path, corruptPath)
+	logger.Info().Str("corrupt_path", corruptPath).Msg("corrupt config preserved for diagnosis")
+	return false, false, nil
 }
 
 func copyFile(src, dst string) error {
