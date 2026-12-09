@@ -7,7 +7,6 @@ import {
 } from "react-router-dom";
 import { useState } from "react";
 import { LuEye, LuEyeOff } from "react-icons/lu";
-import { useReactAt } from "i18n-auto-extractor/react";
 import { $at } from "i18n-auto-extractor";
 
 import SimpleNavbar from "@components/SimpleNavbar";
@@ -22,6 +21,7 @@ import { secondFactorCredential } from "@/utils/secondFactor";
 
 import api from "../api";
 import ExtLink from "../components/ExtLink";
+import { useLanguageSettings } from "./login_page/useLocalAuth";
 
 const loader = async () => {
   const res = await api
@@ -95,7 +95,10 @@ export default function LoginLocalRoute() {
     challenge?: string;
   };
   const [showPassword, setShowPassword] = useState(false);
-  const { $at } = useReactAt();
+  // The login page is the first thing a fresh browser sees, and it renders
+  // before there is any session. This hook asks the device which language to
+  // use and applies it, so the labels are not stuck in English.
+  const { $at } = useLanguageSettings();
   const needsCode = Boolean(actionData?.totpRequired);
   const navigation = useNavigation();
   const requestPending = navigation.state !== "idle";

@@ -12,6 +12,7 @@ import { ThemeMode, useTheme } from "@/layout/contexts/ThemeContext";
 import { dark_font_style } from "@/layout/theme_color";
 import {
   isBuiltInLanguage,
+  saveUILanguage,
   useApplyLanguage,
   useLanguagePacks,
 } from "@/hooks/useLanguagePacks";
@@ -45,6 +46,8 @@ export default function SettingsGeneral() {
   // Language Change Handler
   const handleLanguageChange = (value: string) => {
     setLanguage(value);
+    // Persist on the device so a browser without local storage opens in it too.
+    void saveUILanguage(value).catch(() => {});
   };
 
   // One shared resolver for every surface that applies a language.
@@ -100,6 +103,7 @@ export default function SettingsGeneral() {
         onRefresh={refreshPacks}
         onUse={code => {
           setLanguage(code);
+          void saveUILanguage(code).catch(() => {});
           void applyLanguage(code);
         }}
       />

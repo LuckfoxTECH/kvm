@@ -59,7 +59,7 @@ import OtherSessionRoute from "@/layout/core/other-session";
 import { useTheme } from "@/layout/contexts/ThemeContext";
 
 
-import { useApplyLanguage } from "@/hooks/useLanguagePacks";
+import { useApplyLanguage, useDeviceLanguageBootstrap } from "@/hooks/useLanguagePacks";
 
 interface LocalLoaderResp {
   authMode: "password" | "noPassword" | null;
@@ -1057,6 +1057,9 @@ const { barsVisible, revealBars, scheduleHideBars } = useBarsAutoHide();
 
 const language = useSettingsStore(state => state.language);
 const applyLanguage = useApplyLanguage();
+// The device config owns the language choice, so a browser with an empty
+// profile still opens in the configured one.
+useDeviceLanguageBootstrap();
 // Initialize Language
 useEffect(() => {
   void applyLanguage(language);

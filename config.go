@@ -164,6 +164,12 @@ type Config struct {
 	SerialStopBits             string                 `json:"serial_stop_bits,omitempty"`    // "1", "1.5", "2"
 	SerialParity               string                 `json:"serial_parity,omitempty"`       // "none", "odd", "even", "mark", "space"
 	SerialPortEnabled          bool                   `json:"serial_port_enabled,omitempty"` // user intent: keep the serial port open across reloads and reboots
+	// UILanguage is the interface language every client should render. It lives
+	// in the device config rather than browser storage so a fresh browser -- or a
+	// brand new device profile -- opens in the language the owner picked, and so
+	// an uploaded language pack applies before login. Empty means English.
+	UILanguage string `json:"ui_language,omitempty"`
+
 	// MobileVirtualMouse holds the mobile virtual mouse overlay layout so the
 	// widget positions survive reloads and are shared by every browser.
 	MobileVirtualMouse *MobileVirtualMouseConfig `json:"mobile_virtual_mouse,omitempty"`
