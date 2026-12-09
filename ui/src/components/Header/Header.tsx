@@ -3,7 +3,6 @@ import { useNavigate } from "react-router-dom";
 import { ArrowLeftEndOnRectangleIcon, ChevronDownIcon } from "@heroicons/react/16/solid";
 import { Button, Menu, MenuButton, MenuItem, MenuItems } from "@headlessui/react";
 import { LuMonitorSmartphone } from "react-icons/lu";
-import { useReactAt } from 'i18n-auto-extractor/react'
 
 import Container from "@components/Container";
 import Card from "@components/Card";
@@ -18,8 +17,7 @@ import { clearDevUnlockTicket } from "@/utils/devModeUnlock";
 import { SelectMenuBasic } from "../SelectMenuBasic";
 import api from "../../api";
 import { LinkButton } from "../Button";
-import enJSON from '../../locales/en.json'
-import zhJSON from '../../locales/zh.json'
+import { useApplyLanguage, useLanguagePacks } from "@/hooks/useLanguagePacks";
 
 interface NavbarProps {
   isLoggedIn: boolean;
@@ -59,22 +57,26 @@ export default function DashboardNavbar({
   const language = useSettingsStore(state => state.language);
   const setLanguage = useSettingsStore(state => state.setLanguage);
   
+  const { packs } = useLanguagePacks();
+  // Built-in languages first, then whatever is installed on the device, so the
+  // select never renders a value it has no option for.
   const LangOptions = [
     { value: "en", label: "English"},
     { value: "zh", label: "中文"},
+    ...packs.map(pack => ({ value: pack.code, label: pack.name })),
   ];
   
-  // default language
-  const { setCurrentLang }= useReactAt();
 
   const handleLangChange = (lang: string) => {
       setLanguage(lang)
-      setCurrentLang(lang, lang === 'en' ? enJSON : zhJSON)
   };
 
+  // The dictionary comes from one shared resolver, so an uploaded pack keeps
+  // working here instead of being swapped for Chinese.
+  const applyLanguage = useApplyLanguage();
   useEffect(() => {
-    setCurrentLang(language, language === 'en' ? enJSON : zhJSON)
-  }, [language, setCurrentLang])
+    void applyLanguage(language)
+  }, [language, applyLanguage])
 
   // for testing
   //userEmail = "user@example.org";
