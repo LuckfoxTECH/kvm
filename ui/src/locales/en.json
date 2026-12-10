@@ -954,5 +954,7 @@
   "429db4964c": "Replace existing language pack?",
   "1a86a3600e": "A pack with code {{code}} already exists. Uploading replaces all of its messages.",
   "b2e8fd5c8d": "Currently installed",
-  "f97f85574a": "New name"
+  "f97f85574a": "New name",
+  "66bce3540a": "AltGr Fallback",
+  "c3e06105d9": "Rebuild AltGr from the AltGraph state when the browser drops Ctrl and Alt"
 }
