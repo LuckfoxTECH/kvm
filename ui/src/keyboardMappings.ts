@@ -228,6 +228,7 @@ export const keyDisplayMap: Record<string, string> = {
   Yen: "¥",
   "(Yen)": "|",
   YenMac: "¥",
+  "(YenMac)": "|",
   KeyRO: "ろ",
   "(KeyRO)": "_",
   Henkan: "変換",

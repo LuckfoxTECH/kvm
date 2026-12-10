@@ -154,41 +154,25 @@ var keyboardReportDescABNT2 = []byte{
 }
 
 // keyboardFormFactorReportDescs lists the physical arrangements that need a
-// descriptor other than the default, keyed by geometry rather than by form
-// factor: ABNT2 is not a selectable form factor but the geometry ISO + pt-BR
-// resolves to (see KeyboardGeometry). Add an entry here to give a new geometry
-// its own array range; nothing else has to change, the USB side is picked up from
-// this table.
+// descriptor other than the default, keyed by form factor. Add an entry here to
+// give a new arrangement its own array range; nothing else has to change, the USB
+// side is picked up from this table.
 var keyboardFormFactorReportDescs = map[string][]byte{
-	"JIS": keyboardReportDescWide,
+	// JIS declares usages above the default range (International1 and the yen/IME
+	// keys). An Apple JIS board carries the same physical key set with different
+	// usages, so it shares this descriptor on purpose: identical bytes must not
+	// rebuild the gadget when the user moves between JIS and JIS (Mac).
+	"JIS":     keyboardReportDescWide,
+	"JIS_MAC": keyboardReportDescWide,
 	// ABNT2 (Brazil) has the "/ ?" key next to Right Shift at usage 0x87
 	// (International1), above the range the default descriptor declares.
 	"ABNT2": keyboardReportDescABNT2,
 }
 
-// KeyboardGeometry resolves the physical geometry a (form factor, language
-// layout) pair renders. ABNT2 is not a form factor of its own: it is the ISO base
-// plus the "/ ?" key, and pt-BR is the only layout that needs it. Keeping the
-// derivation in one place means the USB descriptor, the on-screen keyboard and
-// the AltGr handling all read the same rule.
-func KeyboardGeometry(formFactor, layout string) string {
-	if formFactor == "ISO" && normalizeKeyboardLayout(layout) == "pt-br" {
-		return "ABNT2"
-	}
-	return formFactor
-}
-
-// normalizeKeyboardLayout mirrors the UI: the language dropdown persists an
-// underscored code ("pt_BR") while the layout registry declares the hyphenated
-// form ("pt-BR"), and either may reach the device.
-func normalizeKeyboardLayout(layout string) string {
-	return strings.ToLower(strings.ReplaceAll(layout, "_", "-"))
-}
-
 // KeyboardReportDescForFormFactor returns the HID report descriptor the physical
-// keyboard arrangement needs for the given language layout.
-func KeyboardReportDescForFormFactor(formFactor, layout string) []byte {
-	if desc, ok := keyboardFormFactorReportDescs[KeyboardGeometry(formFactor, layout)]; ok {
+// keyboard arrangement needs.
+func KeyboardReportDescForFormFactor(formFactor string) []byte {
+	if desc, ok := keyboardFormFactorReportDescs[formFactor]; ok {
 		return desc
 	}
 	return keyboardReportDescDefault
@@ -198,14 +182,16 @@ func KeyboardReportDescForFormFactor(formFactor, layout string) []byte {
 // descriptor the arrangement needs and reports whether that changed anything. The
 // new descriptor only reaches the host after the gadget is rebuilt, because
 // report_desc is read when the function is bound.
-func ApplyKeyboardReportDescForFormFactor(formFactor, layout string) bool {
-	desc := KeyboardReportDescForFormFactor(formFactor, layout)
-	// Compared by identity, not by content. Every arrangement owns its descriptor,
-	// so moving between any two of them rebuilds the gadget exactly once, the same
-	// way ANSI/ISO moving to JIS always has. Two arrangements that happen to
-	// declare identical bytes today (JIS and ABNT2) still re-enumerate when
-	// switching between them: they are separate products that only share a range
-	// by coincidence, and nothing may make one change ride along with the other.
+func ApplyKeyboardReportDescForFormFactor(formFactor string) bool {
+	desc := KeyboardReportDescForFormFactor(formFactor)
+	// Compared by identity, not by content. Every arrangement that needs a
+	// descriptor of its own owns its array, so moving between any two of them
+	// rebuilds the gadget exactly once, the same way ANSI/ISO moving to JIS always
+	// has. Two cases pin the rule from both sides: JIS and JIS (Mac) share one
+	// object because their bytes are identical and switching between them must not
+	// re-enumerate, while ABNT2 keeps its own copy of the same range because it is
+	// an unrelated product and nothing may make a change to one ride along with the
+	// other.
 	if sameDescriptor(keyboardConfig.reportDesc, desc) {
 		return false
 	}

@@ -108,9 +108,12 @@ type Config struct {
 	WakeOnLanDevices    []WakeOnLanDevice `json:"wake_on_lan_devices"`
 	KeyboardMacros      []KeyboardMacro   `json:"keyboard_macros"`
 	KeyboardLayout      string            `json:"keyboard_layout"`
-	// KeyboardFormFactor is the physical key arrangement the on-screen keyboard
-	// mirrors: ANSI (US), ISO (Europe) or JIS (Japan). It is independent of
-	// KeyboardLayout, which selects the character mapping of a language.
+	// KeyboardFormFactor is the physical key arrangement the user types on: ANSI
+	// (US), ISO (Europe), JIS (Japan), JIS_MAC (Apple Japan) or ABNT2 (Brazil). It
+	// decides which keys the on-screen keyboard shows and which HID report
+	// descriptor the board needs. KeyboardLayout stays independent and decides the
+	// character each key produces, so JIS_MAC + ja_JP and ABNT2 + pt_BR are the two
+	// combinations that reproduce those boards exactly.
 	KeyboardFormFactor string `json:"keyboard_form_factor"`
 	EdidString         string `json:"hdmi_edid_string"`
 	ForceHpd           bool   `json:"force_hpd"`
@@ -362,6 +365,47 @@ var configMigrations = []ConfigMigrationFunc{
 	migrateLocalAuthMode,
 	migrateDisplayBrightnessPercent,
 	migrateLegacyTruncatedEdid,
+	migrateJapaneseMacLayout,
+}
+
+// migrateJapaneseMacLayout folds the "ja-JP-mac" language layout into the pair
+// that replaced it: the ja-JP character layout plus the JIS_MAC form factor. A
+// language layout could not express the Apple JIS key set, so it became a
+// structure of its own; a config that still carries the old layout would fall
+// back to en-US and lose the yen and IME keys.
+func migrateJapaneseMacLayout(raw json.RawMessage) (json.RawMessage, error) {
+	var rawMap map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &rawMap); err != nil {
+		return nil, fmt.Errorf("migrateJapaneseMacLayout: failed to parse config JSON: %w", err)
+	}
+
+	layoutRaw, exists := rawMap["keyboard_layout"]
+	if !exists {
+		return json.Marshal(rawMap)
+	}
+
+	var layout string
+	if err := json.Unmarshal(layoutRaw, &layout); err != nil {
+		return nil, fmt.Errorf("migrateJapaneseMacLayout: failed to parse keyboard_layout: %w", err)
+	}
+	// The registry declared the hyphenated form and the stored value the
+	// underscored one, so both reach the device.
+	if strings.ToLower(strings.ReplaceAll(layout, "_", "-")) != "ja-jp-mac" {
+		return json.Marshal(rawMap)
+	}
+
+	layoutJSON, err := json.Marshal("ja_JP")
+	if err != nil {
+		return nil, fmt.Errorf("migrateJapaneseMacLayout: failed to encode keyboard_layout: %w", err)
+	}
+	formFactorJSON, err := json.Marshal("JIS_MAC")
+	if err != nil {
+		return nil, fmt.Errorf("migrateJapaneseMacLayout: failed to encode keyboard_form_factor: %w", err)
+	}
+	rawMap["keyboard_layout"] = layoutJSON
+	rawMap["keyboard_form_factor"] = formFactorJSON
+
+	return json.Marshal(rawMap)
 }
 
 // migrateLegacyTruncatedEdid replaces the legacy 128-byte default EDID (base

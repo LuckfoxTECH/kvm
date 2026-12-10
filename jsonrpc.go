@@ -1880,23 +1880,14 @@ func rpcGetKeyboardLayout() (string, error) {
 }
 
 func rpcSetKeyboardLayout(layout string) error {
-	previous := config.KeyboardLayout
 	config.KeyboardLayout = layout
 	if err := SaveConfig(); err != nil {
 		return fmt.Errorf("failed to save config: %w", err)
 	}
 
-	// ABNT2 is derived from the pair (ISO + pt-BR), so the language layout can move
-	// the keyboard onto a descriptor with a wider usage range exactly like a form
-	// factor change can. Rebuilding is a no-op when the descriptor object is
-	// unchanged, so every other layout switch stays silent.
-	if usbgadget.ApplyKeyboardReportDescForFormFactor(config.KeyboardFormFactor, layout) {
-		usbLogger.Info().Str("from", previous).Str("to", layout).Msg("layout changes the HID report descriptor, reinitializing USB gadget")
-		if err := rpcReinitializeUsbGadget(); err != nil {
-			return fmt.Errorf("failed to apply the report descriptor for layout %q: %w", layout, err)
-		}
-	}
-
+	// The language layout only decides which character each key produces. Which
+	// keys exist, and therefore which HID report descriptor the board needs, comes
+	// from the form factor alone, so no layout switch touches the gadget.
 	return nil
 }
 
@@ -1905,15 +1896,20 @@ func rpcSetKeyboardLayout(layout string) error {
 // be typed on any of them, and the form factor only decides which extra keys
 // (IntlBackslash, yen/ro, IME keys) the keyboard shows.
 //
-// ABNT2 is not in this set. It is not a physical family of its own but the ISO
-// base plus the "/ ?" key, so it is derived from ISO + pt-BR by
-// usbgadget.KeyboardGeometry instead of being selectable and stored.
-var keyboardFormFactors = map[string]bool{"ANSI": true, "ISO": true, "JIS": true}
+// Each entry is a keyboard a user can hold: ABNT2 is the Brazilian board (ISO plus
+// the "/ ?" key) and JIS_MAC is an Apple JIS board, whose usages differ from the
+// Windows one. Pairing one with the matching language layout reproduces it.
+var keyboardFormFactors = map[string]bool{
+	"ANSI":    true,
+	"ISO":     true,
+	"JIS":     true,
+	"JIS_MAC": true,
+	"ABNT2":   true,
+}
 
 func rpcGetKeyboardFormFactor() (string, error) {
-	// Configs written before this setting existed have an empty value, and "ABNT2"
-	// was a form factor in an earlier build; ANSI is both the default and the shape
-	// those configs were rendered with.
+	// Configs written before this setting existed have an empty value. ANSI is both
+	// the default and the shape those configs were rendered with.
 	if !keyboardFormFactors[config.KeyboardFormFactor] {
 		return "ANSI", nil
 	}
@@ -1922,7 +1918,7 @@ func rpcGetKeyboardFormFactor() (string, error) {
 
 func rpcSetKeyboardFormFactor(formFactor string) error {
 	if !keyboardFormFactors[formFactor] {
-		return fmt.Errorf("invalid keyboard form factor %q, expected ANSI, ISO or JIS", formFactor)
+		return fmt.Errorf("invalid keyboard form factor %q, expected ANSI, ISO, JIS, JIS_MAC or ABNT2", formFactor)
 	}
 	previous := config.KeyboardFormFactor
 	config.KeyboardFormFactor = formFactor
@@ -1930,14 +1926,14 @@ func rpcSetKeyboardFormFactor(formFactor string) error {
 		return fmt.Errorf("failed to save config: %w", err)
 	}
 
-	// JIS adds keys whose usages sit outside the range the default HID report
-	// descriptor declares, so that arrangement needs a different descriptor. The
-	// descriptor is a configfs attribute that is only read when the keyboard
-	// function is bound, so the gadget has to be rebuilt and the host sees the
-	// keyboard re-enumerate. ANSI, ISO and ISO + pt-BR share the default descriptor
-	// in the first case and ABNT2 is the only ISO pairing that needs its own, so the
-	// rebuild only happens on the pairs that actually change the descriptor.
-	if usbgadget.ApplyKeyboardReportDescForFormFactor(formFactor, config.KeyboardLayout) {
+	// JIS, JIS (Mac) and ABNT2 add keys whose usages sit outside the range the
+	// default HID report descriptor declares, so those arrangements need a
+	// different descriptor. The descriptor is a configfs attribute that is only
+	// read when the keyboard function is bound, so the gadget has to be rebuilt and
+	// the host sees the keyboard re-enumerate. ANSI and ISO share the default
+	// descriptor, and JIS (Mac) shares the JIS one, so the rebuild only happens on
+	// the switches that actually change the descriptor.
+	if usbgadget.ApplyKeyboardReportDescForFormFactor(formFactor) {
 		usbLogger.Info().Str("from", previous).Str("to", formFactor).Msg("form factor changes the HID report descriptor, reinitializing USB gadget")
 		if err := rpcReinitializeUsbGadget(); err != nil {
 			return fmt.Errorf("failed to apply the report descriptor for form factor %q: %w", formFactor, err)

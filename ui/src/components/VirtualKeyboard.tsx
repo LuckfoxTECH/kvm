@@ -19,7 +19,13 @@ import { keyDisplayMap2, keys, modifiers, sKeyDisplayMap, latchingKeys } from "@
 import { dark_bg2_style} from "@/layout/theme_color";
 
 import GoBottomSvg from "@/assets/second/gobottom.svg?react";
-import { applyFormFactor, isAbnt2Geometry } from "@/keyboardFormFactor";
+import {
+  applyFormFactor,
+  formFactorKeyDisplayOverrides,
+  isAbnt2FormFactor,
+  isIsoFormFactor,
+  isJisFormFactor,
+} from "@/keyboardFormFactor";
 
 export const DetachIcon = ({ className }: { className?: string }) => {
   return <img src={DetachIconRaw} alt="Detach Icon" className={className} />;
@@ -38,23 +44,29 @@ function KeyboardWrapper() {
   const { selectedKeyboard } = useKeyboardLayout();
   const keyboardFormFactor = useSettingsStore(state => state.keyboardFormFactor);
 
-  // ABNT2 is derived from the pair (ISO + pt-BR) instead of being a form factor
-  // of its own, so the geometry has to be resolved before the rows are rewritten.
-  const abnt2 = isAbnt2Geometry(keyboardFormFactor, selectedKeyboard.isoCode);
+  // ABNT2 is a structure of its own: the board is what decides whether the
+  // "/ ?" key exists, whatever character set the user types with.
+  const abnt2 = isAbnt2FormFactor(keyboardFormFactor);
 
   // The mobile keyboard is a fixed four-row layout, so it never runs the full
   // applyFormFactor row rewrite. It only needs the extra keys each form factor
   // brings: ISO adds IntlBackslash, JIS adds Yen/KeyRO and the IME toggles, ABNT2
   // adds the "/ ?" key right of Right Shift.
-  const formFactorIsJIS = keyboardFormFactor === "JIS";
-  const formFactorIsISO = keyboardFormFactor === "ISO";
+  const formFactorIsJIS = isJisFormFactor(keyboardFormFactor);
+  const formFactorIsISO = isIsoFormFactor(keyboardFormFactor);
   const formFactorHasRO = formFactorIsJIS || abnt2;
 
   const keyDisplayMap = useMemo(() => {
     // The layout's own map wins; the base map only fills in the keys a layout
-    // does not label itself (the ISO/JIS extra keys added below).
-    return { ...keyDisplayMap2, ...selectedKeyboard.keyDisplayMap };
-  }, [selectedKeyboard]);
+    // does not label itself (the ISO/JIS extra keys added below), and the
+    // structure relabels the keys it owns so an ABNT2 board never shows the
+    // Japanese legend of its "/ ?" key.
+    return {
+      ...keyDisplayMap2,
+      ...selectedKeyboard.keyDisplayMap,
+      ...formFactorKeyDisplayOverrides(keyboardFormFactor),
+    };
+  }, [selectedKeyboard, keyboardFormFactor]);
 
   const virtualKeyboardLayout = useMemo(() => {
     const { main } = selectedKeyboard.virtualKeyboard;
@@ -62,15 +74,15 @@ function KeyboardWrapper() {
       ...selectedKeyboard.virtualKeyboard,
       main: {
         ...main,
-        default: applyFormFactor(main.default, keyboardFormFactor, "default", abnt2),
+        default: applyFormFactor(main.default, keyboardFormFactor, "default"),
         // shift is optional on KeyboardLayoutObject: leave it absent when the
         // layout has no shift row at all.
         shift: main.shift
-          ? applyFormFactor(main.shift, keyboardFormFactor, "shift", abnt2)
+          ? applyFormFactor(main.shift, keyboardFormFactor, "shift")
           : main.shift,
       },
     };
-  }, [selectedKeyboard, keyboardFormFactor, abnt2]);
+  }, [selectedKeyboard, keyboardFormFactor]);
 
   const mobileImeRow = useMemo(() => {
     const imeKeys = ["Henkan", "Muhenkan", "KatakanaHiragana", "Lang1", "Lang2"];
@@ -742,7 +754,7 @@ function KeyboardWrapper() {
                                 baseClass="simple-keyboard-main2"
                                 layoutName={layoutName}
                                 onKeyPress={onKeyDown}
-                                display={keyDisplayMap2}
+                                display={keyDisplayMap}
                                 layout={{
                                   default: [
 

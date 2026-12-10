@@ -167,7 +167,7 @@ func initUsbGadget() {
 	// report_desc is only read when the keyboard function is bound, so the
 	// descriptor the persisted arrangement needs has to be selected before the
 	// gadget is created.
-	usbgadget.ApplyKeyboardReportDescForFormFactor(config.KeyboardFormFactor, config.KeyboardLayout)
+	usbgadget.ApplyKeyboardReportDescForFormFactor(config.KeyboardFormFactor)
 
 	resp, _ := rpcGetSDMountStatus()
 	if resp.Status == SDMountOK {
