@@ -642,6 +642,14 @@ export const useSettingsStore = create(
         // The gesture toggle is a setup-once choice, so it belongs to the browser
         // profile next to the other view preferences.
         merged.touchGestureEnabled = merged.touchGestureEnabled !== false;
+        // ja-JP-mac used to be a language layout, which could not express the
+        // Apple JIS key set. The board is now the JIS_MAC form factor, so a
+        // profile that still selects the old layout would fall back to en-US and
+        // lose the yen and IME keys.
+        if (/^ja[-_]jp[-_]mac$/i.test(String(merged.keyboardLayout ?? ""))) {
+          merged.keyboardLayout = "ja_JP";
+          merged.keyboardFormFactor = "JIS_MAC";
+        }
         return merged;
       },
     },

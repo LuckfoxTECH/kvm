@@ -45,7 +45,6 @@ import { fr_FR } from "./keyboardLayouts/fr_FR";
 import { hu_HU } from "./keyboardLayouts/hu_HU";
 import { it_IT } from "./keyboardLayouts/it_IT";
 import { ja_JP } from "./keyboardLayouts/ja_JP";
-import { ja_JP_mac } from "./keyboardLayouts/ja_JP_mac";
 import { nb_NO } from "./keyboardLayouts/nb_NO";
 import { pl_PL } from "./keyboardLayouts/pl_PL";
 import { pt_BR } from "./keyboardLayouts/pt_BR";
@@ -68,7 +67,6 @@ export const keyboards: KeyboardLayout[] = [
   hu_HU,
   it_IT,
   ja_JP,
-  ja_JP_mac,
   nb_NO,
   pl_PL,
   pt_BR,

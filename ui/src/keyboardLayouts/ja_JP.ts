@@ -14,10 +14,9 @@ const isoCode = "ja-JP";
 // For Windows/Linux friendliness, we intentionally map both "\\" and "¥" to the Yen key,
 // since many environments/applications render the Yen key as a backslash.
 //
-// TODO:
-// If macOS-specific behavior is required, consider adding a dedicated macOS JIS layout
-// (e.g. ja_JP_mac) and adjust mappings (often mapping "\\" to Backslash instead of Yen),
-// plus any IME-key semantics differences as needed.
+// The macOS differences are the JIS_MAC form factor's job (see keyboardFormFactor.ts):
+// it renames the yen key to its Apple usage and swaps in the LANG1/LANG2 IME keys, so
+// this file stays the Windows character set and a Mac board is ja-JP + JIS_MAC.
 
 export const chars = {
   ...en_US.chars,

@@ -13,6 +13,7 @@ import { keys, modifiers } from "@/keyboardMappings";
 import { layouts, chars, resolveKeyboardLayoutKey } from "@/keyboardLayouts";
 import notifications from "@/notifications";
 import { eventMatchesShortcut, shortcutFromKeyboardEvent } from "@/utils/shortcuts";
+import { formFactorCharOverrides } from "@/keyboardFormFactor";
 
 const hidKeyboardPayload = (keys: number[], modifier: number) => {
   return { keys, modifier };
@@ -68,6 +69,20 @@ export default function Clipboard() {
     return resolveKeyboardLayoutKey(keyboardLayout) ?? "en_US";
   }, [keyboardLayout]);
 
+  const keyboardFormFactor = useSettingsStore(state => state.keyboardFormFactor);
+
+  // Characters belong to the layout, but a few of them are spelled by the board:
+  // an Apple JIS board has no Windows yen key, so the structure re-points the
+  // three characters that key inserts. Empty for every other form factor, which
+  // leaves the layout map untouched.
+  const layoutChars = useMemo(
+    () => ({
+      ...chars[safeKeyboardLayout],
+      ...formFactorCharOverrides(keyboardFormFactor),
+    }),
+    [safeKeyboardLayout, keyboardFormFactor],
+  );
+
   useEffect(() => {
     send("getKeyboardLayout", {}, resp => {
       if ("error" in resp) return;
@@ -91,12 +106,12 @@ export default function Clipboard() {
       return;
     }
     if (!safeKeyboardLayout) return;
-    if (!chars[safeKeyboardLayout]) return;
+    if (!layoutChars) return;
     const text = TextAreaRef.current.value;
 
     try {
       for (const char of text) {
-        const mapping = chars[safeKeyboardLayout][char];
+        const mapping = layoutChars[char];
         if (!mapping || !mapping.key) continue;
         const { key, shift, altRight, deadKey, accentKey } = mapping;
         if (!key) continue;
@@ -133,7 +148,7 @@ export default function Clipboard() {
       console.error(error);
       notifications.error("tt");
     }
-  }, [rpcDataChannel?.readyState, send, setDisableVideoFocusTrap, setPasteMode, safeKeyboardLayout]);
+  }, [rpcDataChannel?.readyState, send, setDisableVideoFocusTrap, setPasteMode, safeKeyboardLayout, layoutChars]);
 
   const handleTextSend = useCallback(async (text: string) => {
     const segInvalid = [
@@ -141,7 +156,7 @@ export default function Clipboard() {
         // @ts-expect-error TS doesn't recognize Intl.Segmenter in some environments
         [...new Intl.Segmenter().segment(text)]
           .map(x => x.segment)
-          .filter(char => !chars[safeKeyboardLayout][char]),
+          .filter(char => !layoutChars[char]),
       ),
     ];
     setInvalidChars(segInvalid);
@@ -149,7 +164,7 @@ export default function Clipboard() {
       if (rpcDataChannel?.readyState !== "open" || isReinitializingGadget) return;
       try {
         for (const char of text) {
-          const mapping = chars[safeKeyboardLayout][char];
+          const mapping = layoutChars[char];
           if (!mapping || !mapping.key) continue;
           const { key, shift, altRight, deadKey, accentKey } = mapping;
 
@@ -188,7 +203,7 @@ export default function Clipboard() {
     } else {
       notifications.error(`Invalid characters: ${segInvalid.join(", ")}`);
     }
-  }, [safeKeyboardLayout, rpcDataChannel?.readyState, isReinitializingGadget, send]);
+  }, [safeKeyboardLayout, layoutChars, rpcDataChannel?.readyState, isReinitializingGadget, send]);
 
   const readClipboardToBufferAndSend = useCallback(async () => {
     try {
@@ -298,7 +313,7 @@ export default function Clipboard() {
                         // @ts-expect-error TS doesn't recognize Intl.Segmenter in some environments
                         [...new Intl.Segmenter().segment(value)]
                           .map(x => x.segment)
-                          .filter(char => !chars[safeKeyboardLayout][char]),
+                          .filter(char => !layoutChars[char]),
                       ),
                     ];
 
