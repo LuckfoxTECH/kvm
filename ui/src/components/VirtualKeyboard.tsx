@@ -19,7 +19,7 @@ import { keyDisplayMap2, keys, modifiers, sKeyDisplayMap, latchingKeys } from "@
 import { dark_bg2_style} from "@/layout/theme_color";
 
 import GoBottomSvg from "@/assets/second/gobottom.svg?react";
-import { applyFormFactor } from "@/keyboardFormFactor";
+import { applyFormFactor, isAbnt2Geometry } from "@/keyboardFormFactor";
 
 export const DetachIcon = ({ className }: { className?: string }) => {
   return <img src={DetachIconRaw} alt="Detach Icon" className={className} />;
@@ -38,11 +38,17 @@ function KeyboardWrapper() {
   const { selectedKeyboard } = useKeyboardLayout();
   const keyboardFormFactor = useSettingsStore(state => state.keyboardFormFactor);
 
+  // ABNT2 is derived from the pair (ISO + pt-BR) instead of being a form factor
+  // of its own, so the geometry has to be resolved before the rows are rewritten.
+  const abnt2 = isAbnt2Geometry(keyboardFormFactor, selectedKeyboard.isoCode);
+
   // The mobile keyboard is a fixed four-row layout, so it never runs the full
   // applyFormFactor row rewrite. It only needs the extra keys each form factor
-  // brings: ISO adds IntlBackslash, JIS adds Yen/KeyRO and the IME toggles.
+  // brings: ISO adds IntlBackslash, JIS adds Yen/KeyRO and the IME toggles, ABNT2
+  // adds the "/ ?" key right of Right Shift.
   const formFactorIsJIS = keyboardFormFactor === "JIS";
   const formFactorIsISO = keyboardFormFactor === "ISO";
+  const formFactorHasRO = formFactorIsJIS || abnt2;
 
   const keyDisplayMap = useMemo(() => {
     // The layout's own map wins; the base map only fills in the keys a layout
@@ -56,15 +62,15 @@ function KeyboardWrapper() {
       ...selectedKeyboard.virtualKeyboard,
       main: {
         ...main,
-        default: applyFormFactor(main.default, keyboardFormFactor, "default"),
+        default: applyFormFactor(main.default, keyboardFormFactor, "default", abnt2),
         // shift is optional on KeyboardLayoutObject: leave it absent when the
         // layout has no shift row at all.
         shift: main.shift
-          ? applyFormFactor(main.shift, keyboardFormFactor, "shift")
+          ? applyFormFactor(main.shift, keyboardFormFactor, "shift", abnt2)
           : main.shift,
       },
     };
-  }, [selectedKeyboard, keyboardFormFactor]);
+  }, [selectedKeyboard, keyboardFormFactor, abnt2]);
 
   const mobileImeRow = useMemo(() => {
     const imeKeys = ["Henkan", "Muhenkan", "KatakanaHiragana", "Lang1", "Lang2"];
@@ -227,9 +233,12 @@ function KeyboardWrapper() {
       // Check if this is a modifier key press
       // Both sides: the left-only check used to drop ControlRight into the generic
       // key path, where it has no usage in the keys table and sent nothing.
-      const isModifierKey = key === "ControlLeft" || key === "ControlRight" ||
-                           key === "AltLeft" || key === "AltRight" ||
-                           key === "MetaLeft" || key === "MetaRight" || isKeyShift;
+      // AltGr is resolved to its HID name here, while the lock slot below keeps the
+      // rendered token so the button that was pressed is the one highlighted.
+      const modifierKey = key === "AltGr" ? "AltRight" : key;
+      const isModifierKey = modifierKey === "ControlLeft" || modifierKey === "ControlRight" ||
+                           modifierKey === "AltLeft" || modifierKey === "AltRight" ||
+                           modifierKey === "MetaLeft" || modifierKey === "MetaRight" || isKeyShift;
 
       // Handle toggle of layout for shift or caps lock
       const toggleLayout = () => {
@@ -249,12 +258,14 @@ function KeyboardWrapper() {
         }
         return;
       }
-      if (key === "AltLeft" || key === "AltRight") {
+      if (modifierKey === "AltLeft" || modifierKey === "AltRight") {
         if (modifierLockMode) {
+          // AltGr lands in the alt slot but keeps its own token, so the AltGr button
+          // is the one that gets the locked style.
           setLockedModifierKeys(prev => ({ ...prev, alt: key }));
           setLockedModifiers(prev => ({ ...prev, alt: !prev.alt }));
         } else {
-          sendKeyboardEvent([], [modifiers[key]]);
+          sendKeyboardEvent([], [modifiers[modifierKey]]);
           setTimeout(resetKeyboardState, 100);
         }
         return;
@@ -347,7 +358,7 @@ function KeyboardWrapper() {
         newModifiers.push(modifiers[lockedModifierKeys.ctrl]);
       }
       if (lockedModifiers.alt) {
-        newModifiers.push(modifiers[lockedModifierKeys.alt]);
+        newModifiers.push(modifiers[lockedModifierKeys.alt === "AltGr" ? "AltRight" : lockedModifierKeys.alt]);
       }
       if (lockedModifiers.meta) {
         newModifiers.push(modifiers[lockedModifierKeys.meta]);
@@ -735,11 +746,11 @@ function KeyboardWrapper() {
                                 layout={{
                                   default: [
 
-                                    `ShiftLeft${formFactorIsISO ? " IntlBackslash" : ""} KeyZ KeyX KeyC KeyV KeyB KeyN KeyM Backspace${formFactorIsJIS ? " KeyRO" : ""}`,
+                                    `ShiftLeft${formFactorIsISO ? " IntlBackslash" : ""} KeyZ KeyX KeyC KeyV KeyB KeyN KeyM Backspace${formFactorHasRO ? " KeyRO" : ""}`,
                                   ],
                                   shift: [
 
-                                    `ShiftLeft${formFactorIsISO ? " (IntlBackslash)" : ""} (KeyZ) (KeyX) (KeyC) (KeyV) (KeyB) (KeyN) (KeyM) Backspace${formFactorIsJIS ? " (KeyRO)" : ""}`,
+                                    `ShiftLeft${formFactorIsISO ? " (IntlBackslash)" : ""} (KeyZ) (KeyX) (KeyC) (KeyV) (KeyB) (KeyN) (KeyM) Backspace${formFactorHasRO ? " (KeyRO)" : ""}`,
                                   ],
                                 }}
 

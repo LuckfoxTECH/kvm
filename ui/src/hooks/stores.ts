@@ -494,6 +494,13 @@ interface SettingsState {
   isolateBrowserShortcuts: boolean;
   setIsolateBrowserShortcuts: (enabled: boolean) => void;
 
+  // AltGr arrives as the AltGraph modifier on an ABNT2 board, and the browsers that
+  // report ctrlKey/altKey as false next to it drop the ControlLeft+AltRight pair,
+  // which turns AltGr+] into a plain "]. Opt-in, because the workaround is unverified
+  // outside pt-BR and must stay out of the path every other keyboard runs.
+  altGrWorkaround: boolean;
+  setAltGrWorkaround: (enabled: boolean) => void;
+
   overrideCtrlV: boolean;
   setOverrideCtrlV: (enabled: boolean) => void;
   pasteShortcutEnabled: boolean;
@@ -595,6 +602,8 @@ export const useSettingsStore = create(
       setSwapCommandControl: enabled => set({ swapCommandControl: enabled }),
       isolateBrowserShortcuts: true,
       setIsolateBrowserShortcuts: enabled => set({ isolateBrowserShortcuts: enabled }),
+      altGrWorkaround: false,
+      setAltGrWorkaround: enabled => set({ altGrWorkaround: enabled }),
 
       overrideCtrlV: false,
       setOverrideCtrlV: enabled => set({ overrideCtrlV: enabled }),

@@ -37,6 +37,8 @@ export default function KeyboardSide() {
   const setIsolateBrowserShortcuts = useSettingsStore(
     state => state.setIsolateBrowserShortcuts,
   );
+  const altGrWorkaround = useSettingsStore(state => state.altGrWorkaround);
+  const setAltGrWorkaround = useSettingsStore(state => state.setAltGrWorkaround);
   const keyboardLedSync = useSettingsStore(state => state.keyboardLedSync);
   const setKeyboardLedSync = useSettingsStore(state => state.setKeyboardLedSync);
   const resetKeyboardLedTruth = useHidStore(state => state.resetKeyboardLedTruth);
@@ -204,6 +206,20 @@ export default function KeyboardSide() {
           <Checkbox
             checked={isolateBrowserShortcuts}
             onChange={e => setIsolateBrowserShortcuts(e.target.checked)}
+          />
+        </SettingsItem>
+
+        <SettingsItem
+          title={$at("AltGr Fallback")}
+          description={$at(
+            "Rebuild AltGr from the AltGraph state when the browser drops Ctrl and Alt",
+          )}
+          noCol
+          className="flex-row items-center"
+        >
+          <Checkbox
+            checked={altGrWorkaround}
+            onChange={e => setAltGrWorkaround(e.target.checked)}
           />
         </SettingsItem>
       </div>

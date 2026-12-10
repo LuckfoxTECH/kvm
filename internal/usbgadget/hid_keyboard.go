@@ -1,7 +1,6 @@
 package usbgadget
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -113,18 +112,83 @@ var keyboardReportDescWide = []byte{
 	0xc0, /* END_COLLECTION                         */
 }
 
+// keyboardReportDescABNT2 is the array range for ABNT2 (Brazil). Its bounds are
+// the same as keyboardReportDescWide, but it is declared separately on purpose:
+// JIS and ABNT2 are independent arrangements, and a future change to one must
+// not silently move the other. Treat the two as sync-only when the physical key
+// ranges actually match, never as one shared object.
+var keyboardReportDescABNT2 = []byte{
+	0x05, 0x01, /* USAGE_PAGE (Generic Desktop)	          */
+	0x09, 0x06, /* USAGE (Keyboard)                       */
+	0xa1, 0x01, /* COLLECTION (Application)               */
+	0x05, 0x07, /*   USAGE_PAGE (Keyboard)                */
+	0x19, 0xe0, /*   USAGE_MINIMUM (Keyboard LeftControl) */
+	0x29, 0xe7, /*   USAGE_MAXIMUM (Keyboard Right GUI)   */
+	0x15, 0x00, /*   LOGICAL_MINIMUM (0)                  */
+	0x25, 0x01, /*   LOGICAL_MAXIMUM (1)                  */
+	0x75, 0x01, /*   REPORT_SIZE (1)                      */
+	0x95, 0x08, /*   REPORT_COUNT (8)                     */
+	0x81, 0x02, /*   INPUT (Data,Var,Abs)                 */
+	0x95, 0x01, /*   REPORT_COUNT (1)                     */
+	0x75, 0x08, /*   REPORT_SIZE (8)                      */
+	0x81, 0x03, /*   INPUT (Cnst,Var,Abs)                 */
+	0x95, 0x05, /*   REPORT_COUNT (5)                     */
+	0x75, 0x01, /*   REPORT_SIZE (1)                      */
+
+	0x05, 0x08, /*   USAGE_PAGE (LEDs)                    */
+	0x19, 0x01, /*   USAGE_MINIMUM (Num Lock)             */
+	0x29, 0x05, /*   USAGE_MAXIMUM (Kana)                 */
+	0x91, 0x02, /*   OUTPUT (Data,Var,Abs)                */
+	0x95, 0x01, /*   REPORT_COUNT (1)                     */
+	0x75, 0x03, /*   REPORT_SIZE (3)                      */
+	0x91, 0x03, /*   OUTPUT (Cnst,Var,Abs)                */
+	0x95, 0x06, /*   REPORT_COUNT (6)                     */
+	0x75, 0x08, /*   REPORT_SIZE (8)                      */
+	0x15, 0x00, /*   LOGICAL_MINIMUM (0)                  */
+	0x27, 0xe7, 0x00, 0x00, 0x00, /* LOGICAL_MAXIMUM (231, four-byte) */
+	0x05, 0x07, /*   USAGE_PAGE (Keyboard)                */
+	0x19, 0x00, /*   USAGE_MINIMUM (Reserved)             */
+	0x29, 0xe7, /*   USAGE_MAXIMUM (231 = Right GUI)      */
+	0x81, 0x00, /*   INPUT (Data,Ary,Abs)                 */
+	0xc0, /* END_COLLECTION                         */
+}
+
 // keyboardFormFactorReportDescs lists the physical arrangements that need a
-// descriptor other than the default. Add an entry here to give a new arrangement
+// descriptor other than the default, keyed by geometry rather than by form
+// factor: ABNT2 is not a selectable form factor but the geometry ISO + pt-BR
+// resolves to (see KeyboardGeometry). Add an entry here to give a new geometry
 // its own array range; nothing else has to change, the USB side is picked up from
 // this table.
 var keyboardFormFactorReportDescs = map[string][]byte{
 	"JIS": keyboardReportDescWide,
+	// ABNT2 (Brazil) has the "/ ?" key next to Right Shift at usage 0x87
+	// (International1), above the range the default descriptor declares.
+	"ABNT2": keyboardReportDescABNT2,
+}
+
+// KeyboardGeometry resolves the physical geometry a (form factor, language
+// layout) pair renders. ABNT2 is not a form factor of its own: it is the ISO base
+// plus the "/ ?" key, and pt-BR is the only layout that needs it. Keeping the
+// derivation in one place means the USB descriptor, the on-screen keyboard and
+// the AltGr handling all read the same rule.
+func KeyboardGeometry(formFactor, layout string) string {
+	if formFactor == "ISO" && normalizeKeyboardLayout(layout) == "pt-br" {
+		return "ABNT2"
+	}
+	return formFactor
+}
+
+// normalizeKeyboardLayout mirrors the UI: the language dropdown persists an
+// underscored code ("pt_BR") while the layout registry declares the hyphenated
+// form ("pt-BR"), and either may reach the device.
+func normalizeKeyboardLayout(layout string) string {
+	return strings.ToLower(strings.ReplaceAll(layout, "_", "-"))
 }
 
 // KeyboardReportDescForFormFactor returns the HID report descriptor the physical
-// keyboard arrangement needs.
-func KeyboardReportDescForFormFactor(formFactor string) []byte {
-	if desc, ok := keyboardFormFactorReportDescs[formFactor]; ok {
+// keyboard arrangement needs for the given language layout.
+func KeyboardReportDescForFormFactor(formFactor, layout string) []byte {
+	if desc, ok := keyboardFormFactorReportDescs[KeyboardGeometry(formFactor, layout)]; ok {
 		return desc
 	}
 	return keyboardReportDescDefault
@@ -134,9 +198,15 @@ func KeyboardReportDescForFormFactor(formFactor string) []byte {
 // descriptor the arrangement needs and reports whether that changed anything. The
 // new descriptor only reaches the host after the gadget is rebuilt, because
 // report_desc is read when the function is bound.
-func ApplyKeyboardReportDescForFormFactor(formFactor string) bool {
-	desc := KeyboardReportDescForFormFactor(formFactor)
-	if bytes.Equal(keyboardConfig.reportDesc, desc) {
+func ApplyKeyboardReportDescForFormFactor(formFactor, layout string) bool {
+	desc := KeyboardReportDescForFormFactor(formFactor, layout)
+	// Compared by identity, not by content. Every arrangement owns its descriptor,
+	// so moving between any two of them rebuilds the gadget exactly once, the same
+	// way ANSI/ISO moving to JIS always has. Two arrangements that happen to
+	// declare identical bytes today (JIS and ABNT2) still re-enumerate when
+	// switching between them: they are separate products that only share a range
+	// by coincidence, and nothing may make one change ride along with the other.
+	if sameDescriptor(keyboardConfig.reportDesc, desc) {
 		return false
 	}
 	keyboardConfig.reportDesc = desc
@@ -144,6 +214,18 @@ func ApplyKeyboardReportDescForFormFactor(formFactor string) bool {
 	// it has to be updated too or a recreated gadget would use the old descriptor.
 	defaultGadgetConfig["keyboard"] = keyboardConfig
 	return true
+}
+
+// sameDescriptor reports whether a and b are the same descriptor object. Content
+// equality is deliberately not enough: see ApplyKeyboardReportDescForFormFactor.
+func sameDescriptor(a, b []byte) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	if len(a) == 0 {
+		return true
+	}
+	return &a[0] == &b[0]
 }
 
 const (

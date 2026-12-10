@@ -1,4 +1,4 @@
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 
 import  useKeyboard  from "@/hooks/useKeyboard";
 import { useHidStore, useSettingsStore, useUiStore } from "@/hooks/stores";
@@ -65,6 +65,9 @@ export const useKeyboardEvents = (
   const keyboardLayout = useSettingsStore(state => state.keyboardLayout);
   const appleImeKeys =
     String(keyboardLayout ?? "").replace(/_/g, "-").toLowerCase() === "ja-jp-mac";
+  // Opt-in switch, off by default: the AltGr workaround is a guess about how a
+  // Brazilian board reports its level-3 modifier, and no other keyboard asks for it.
+  const altGrWorkaround = useSettingsStore(state => state.altGrWorkaround);
   const isolateBrowserShortcuts = useSettingsStore(
     state => state.isolateBrowserShortcuts,
   );
@@ -111,6 +114,34 @@ export const useKeyboardEvents = (
       .filter(modifier => metaKey || (modifier !== modifiers["MetaLeft"] && modifier !== modifiers["MetaRight"]));
   }, []);
 
+  // Only reached when the AltGr switch is on. AltGr reaches the page as the AltGraph
+  // modifier on a Brazilian keyboard, and the browsers that report ctrlKey/altKey as
+  // false next to it drop the ControlLeft+AltRight pair, which turns AltGr+] into a
+  // plain "]. The pair is rebuilt from AltGraph so the host still receives a level-3
+  // chord. Kept as a separate function rather than a flag inside handleModifierKeys:
+  // the switch picks which one runs, so the default path stays untouched.
+  const handleModifierKeysAltGr = useCallback(
+    (e: KeyboardEvent, activeModifiers: number[]) => {
+      const { shiftKey, metaKey } = e;
+      const altGraph = e.getModifierState?.("AltGraph") ?? false;
+      const ctrlKey = e.ctrlKey || altGraph;
+      const altKey = e.altKey || altGraph;
+      const filteredModifiers = activeModifiers.filter(Boolean);
+
+      return filteredModifiers
+        .filter(modifier => shiftKey || (modifier !== modifiers["ShiftLeft"] && modifier !== modifiers["ShiftRight"]))
+        .filter(modifier => ctrlKey || (modifier !== modifiers["ControlLeft"] && modifier !== modifiers["ControlRight"]))
+        .filter(modifier => altKey || (modifier !== modifiers["AltLeft"] && modifier !== modifiers["AltRight"]))
+        .filter(modifier => metaKey || (modifier !== modifiers["MetaLeft"] && modifier !== modifiers["MetaRight"]));
+    },
+    [],
+  );
+
+  const filterModifiers = useMemo(
+    () => (altGrWorkaround ? handleModifierKeysAltGr : handleModifierKeys),
+    [altGrWorkaround, handleModifierKeys, handleModifierKeysAltGr],
+  );
+
   const keyDownHandler = useCallback(async (e: KeyboardEvent) => {
     if (isOcrMode) return;
     if (pasteShortcutEnabled && eventMatchesShortcut(e, pasteShortcut)) {
@@ -152,7 +183,7 @@ export const useKeyboardEvents = (
         `[keyboard] unknown key code "${code}" (key="${e.key}") - report dropped`,
       );
     }
-    const newModifiers = handleModifierKeys(e, [...prev.activeModifiers, modifiers[code]]);
+    const newModifiers = filterModifiers(e, [...prev.activeModifiers, modifiers[code]]);
 
     if (e.metaKey) {
       setTimeout(() => {
@@ -162,7 +193,7 @@ export const useKeyboardEvents = (
     }
 
     sendKeyboardEvent([...new Set(newKeys)], [...new Set(newModifiers)]);
-  }, [handleModifierKeys, sendKeyboardEvent, isKeyboardLedManagedByHost, setIsNumLockActive, setIsCapsLockActive, setIsScrollLockActive, pasteShortcutEnabled, pasteShortcut, pasteCaptureRef, isReinitializingGadget, isOcrMode, appleImeKeys, isolateBrowserShortcuts]);
+  }, [filterModifiers, sendKeyboardEvent, isKeyboardLedManagedByHost, setIsNumLockActive, setIsCapsLockActive, setIsScrollLockActive, pasteShortcutEnabled, pasteShortcut, pasteCaptureRef, isReinitializingGadget, isOcrMode, appleImeKeys, isolateBrowserShortcuts]);
 
   const keyUpHandler = useCallback((e: KeyboardEvent) => {
     if (isOcrMode) return;
@@ -182,7 +213,7 @@ export const useKeyboardEvents = (
     }
 
     const newKeys = prev.activeKeys.filter(k => k !== keys[code]).filter(Boolean);
-    const newModifiers = handleModifierKeys(
+    const newModifiers = filterModifiers(
       e,
       prev.activeModifiers.filter(k => k !== modifiers[code]),
     );
@@ -190,7 +221,7 @@ export const useKeyboardEvents = (
     // Always forced: a release that gets swallowed leaves the key latched on
     // the host, which then auto-repeats it.
     sendKeyboardEvent([...new Set(newKeys)], [...new Set(newModifiers)], true);
-  }, [handleModifierKeys, sendKeyboardEvent, isKeyboardLedManagedByHost, setIsNumLockActive, setIsCapsLockActive, setIsScrollLockActive, isOcrMode, isReinitializingGadget, appleImeKeys, isolateBrowserShortcuts]);
+  }, [filterModifiers, sendKeyboardEvent, isKeyboardLedManagedByHost, setIsNumLockActive, setIsCapsLockActive, setIsScrollLockActive, isOcrMode, isReinitializingGadget, appleImeKeys, isolateBrowserShortcuts]);
 
   const setupKeyboardEvents = useCallback(() => {
     const abortController = new AbortController();
