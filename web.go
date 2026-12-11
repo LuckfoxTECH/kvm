@@ -1302,6 +1302,11 @@ func handleCreatePassword(c *gin.Context) {
 		return
 	}
 
+	if len(req.Password) > MaxPasswordLength {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Password must be at most 72 characters"})
+		return
+	}
+
 	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to hash password"})
@@ -1363,6 +1368,11 @@ func handleUpdatePassword(c *gin.Context) {
 		RecordFailure(c.ClientIP())
 		RecordGlobalFailure()
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Incorrect old password"})
+		return
+	}
+
+	if len(req.NewPassword) > MaxPasswordLength {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Password must be at most 72 characters"})
 		return
 	}
 
