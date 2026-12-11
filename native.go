@@ -1,20 +1,54 @@
 package kvm
 
 import (
+	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"net"
-	"os"
-	"os/exec"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/pion/webrtc/v4/pkg/media"
+
+	"kvm/internal/nativeipc"
 )
 
-var ctrlSocketConn net.Conn
+// The kvm_video, kvm_audio, kvm_display and kvm_vpn helper binaries all speak the
+// same wire protocol, implemented by pkg/nativeipc: a unixpacket socket carrying
+// seq tagged requests, their replies and unsolicited events. What differs between the
+// four services is the declaration below; everything video, audio, display and vpn
+// specific about what the events mean lives in this package, not in nativeipc.
+
+type CtrlAction = nativeipc.Action
+type CtrlResponse = nativeipc.Response
+type EventHandler = nativeipc.EventHandler
+
+// appCtxFunc exposes the application context lazily: main() assigns appCtx after this
+// package's variables are initialised, so the services must read it when they run,
+// not when they are declared.
+func appCtxFunc() context.Context { return appCtx }
+
+var videoNative = nativeipc.New(nativeipc.Options{
+	Name:          "video",
+	SocketPath:    "/var/run/kvm_ctrl.sock",
+	BinaryPath:    "/userdata/picokvm/bin/kvm_video",
+	CtrlType:      "ctrl",
+	Logger:        videoLogger,
+	AppCtx:        appCtxFunc,
+	Start:         nativeipc.Launcher(videoLogger),
+	Timeout:       5 * time.Second,
+	RestartDelay:  10 * time.Second,
+	SerializeCall: true,
+	// dropDuplicate and logDropped keep their zero values for video.
+})
+
+// jpegReadyCh is written by the ctrl socket event handler and read by captureScreenshot.
+// Buffered to 1 so the jpeg thread doesn't block if captureScreenshot has already timed out.
+var jpegReadyCh = make(chan struct{}, 1)
+
+// jpegFailedCh carries the reason a pending snapshot can never complete. Native sends
+// it from every path that would otherwise stay silent: encoder not running,
+// VENC_GetStream giving up, unwritable spool file, uninitialised JPEG channel.
+var jpegFailedCh = make(chan string, 1)
 
 // The EDID write makes the host re-read the descriptor, which can trigger a
 // re-enumeration. It has to run once per boot, not once per ctrl-socket
@@ -26,161 +60,45 @@ var (
 	edidRestored  bool
 )
 
-type CtrlAction struct {
-	Action string                 `json:"action"`
-	Seq    int32                  `json:"seq,omitempty"`
-	Params map[string]interface{} `json:"params,omitempty"`
-}
-
-type CtrlResponse struct {
-	Seq    int32                  `json:"seq,omitempty"`
-	Error  string                 `json:"error,omitempty"`
-	Errno  int32                  `json:"errno,omitempty"`
-	Result map[string]interface{} `json:"result,omitempty"`
-	Event  string                 `json:"event,omitempty"`
-	Data   json.RawMessage        `json:"data,omitempty"`
-}
-
-type EventHandler func(event CtrlResponse)
-
-var seq int32 = 1
-
-// nextSeq hands out the next control request sequence number. It is atomic because
-// several control sockets reserve sequence numbers from concurrent goroutines.
-func nextSeq() int32 {
-	return atomic.AddInt32(&seq, 1)
-}
-
-var ongoingRequests = make(map[int32]chan *CtrlResponse)
-
-var lock = &sync.Mutex{}
-
-var (
-	videoCmd     *exec.Cmd
-	videoCmdLock = &sync.Mutex{}
-)
-
-// jpegReadyCh is written by the ctrl socket event handler and read by captureScreenshot.
-// Buffered to 1 so the jpeg thread doesn't block if captureScreenshot has already timed out.
-var jpegReadyCh = make(chan struct{}, 1)
-
-// jpegFailedCh carries the reason a pending snapshot can never complete. Native sends
-// it from every path that would otherwise stay silent: encoder not running,
-// VENC_GetStream giving up, unwritable spool file, uninitialised JPEG channel.
-var jpegFailedCh = make(chan string, 1)
-
-func CallCtrlAction(action string, params map[string]interface{}) (*CtrlResponse, error) {
-	lock.Lock()
-	defer lock.Unlock()
-	ctrlAction := CtrlAction{
-		Action: action,
-		Seq:    nextSeq(),
-		Params: params,
-	}
-
-	responseChan := make(chan *CtrlResponse, 1)
-	ongoingRequests[ctrlAction.Seq] = responseChan
-
-	jsonData, err := json.Marshal(ctrlAction)
-	if err != nil {
-		delete(ongoingRequests, ctrlAction.Seq)
-		return nil, fmt.Errorf("error marshaling ctrl action: %w", err)
-	}
-
-	scopedLogger := videoLogger.With().
-		Str("action", ctrlAction.Action).
-		Interface("params", ctrlAction.Params).Logger()
-
-	scopedLogger.Debug().Msg("sending ctrl action")
-
-	err = WriteCtrlMessage(jsonData)
-	if err != nil {
-		delete(ongoingRequests, ctrlAction.Seq)
-		return nil, ErrorfL(&scopedLogger, "error writing ctrl message", err)
-	}
-
-	select {
-	case response := <-responseChan:
-		delete(ongoingRequests, ctrlAction.Seq)
-		if response.Error != "" {
-			return nil, ErrorfL(
-				&scopedLogger,
-				"error native response: %s",
-				errors.New(response.Error),
-			)
+func handleVideoNativeEvent(ctrlResp CtrlResponse) {
+	switch ctrlResp.Event {
+	case "video_input_state":
+		HandleVideoStateMessage(ctrlResp)
+	case "jpeg_ready":
+		select {
+		case jpegReadyCh <- struct{}{}:
+		default:
 		}
-		return response, nil
-	case <-time.After(5 * time.Second):
-		close(responseChan)
-		delete(ongoingRequests, ctrlAction.Seq)
-		return nil, ErrorfL(&scopedLogger, "timeout waiting for response", nil)
+	case "jpeg_failed":
+		reason := "native reported a failed capture"
+		if ctrlResp.Data != nil {
+			var payload struct {
+				Error string `json:"error"`
+			}
+			if json.Unmarshal(ctrlResp.Data, &payload) == nil && payload.Error != "" {
+				reason = payload.Error
+			}
+		}
+		select {
+		case jpegFailedCh <- reason:
+		default:
+		}
 	}
-}
-
-func WriteCtrlMessage(message []byte) error {
-	if ctrlSocketConn == nil {
-		return fmt.Errorf("ctrl socket not conn ected")
-	}
-	_, err := ctrlSocketConn.Write(message)
-	return err
 }
 
 var videoCtrlSocketListener net.Listener //nolint:unused
 var videoSocketListener net.Listener     //nolint:unused
 
-var ctrlClientConnected = make(chan struct{})
+func CallCtrlAction(action string, params map[string]interface{}) (*CtrlResponse, error) {
+	return videoNative.Call(action, params)
+}
 
-func waitCtrlClientConnected() {
-	<-ctrlClientConnected
+func WriteCtrlMessage(message []byte) error {
+	return videoNative.Write(message)
 }
 
 func StartVideoSocketServer(socketPath string, handleClient func(net.Conn), isCtrl bool) net.Listener {
-	scopedLogger := videoLogger.With().
-		Str("socket_path", socketPath).
-		Logger()
-
-	// Remove the socket file if it already exists
-	if _, err := os.Stat(socketPath); err == nil {
-		if err := os.Remove(socketPath); err != nil {
-			scopedLogger.Warn().Err(err).Msg("failed to remove existing socket file")
-			os.Exit(1)
-		}
-	}
-
-	listener, err := net.Listen("unixpacket", socketPath)
-	if err != nil {
-		scopedLogger.Warn().Err(err).Msg("failed to start server")
-		os.Exit(1)
-	}
-
-	scopedLogger.Info().Msg("server listening")
-
-	go func() {
-		for {
-			scopedLogger.Debug().Msg("waiting for client connection")
-			conn, err := listener.Accept()
-
-			if err != nil {
-				scopedLogger.Warn().Err(err).Msg("failed to accept socket")
-				continue
-			}
-			scopedLogger.Info().Str("remote_addr", conn.RemoteAddr().String()).Msg("new client connection accepted")
-			if isCtrl {
-				// check if the channel is closed
-				select {
-				case <-ctrlClientConnected:
-					scopedLogger.Debug().Msg("ctrl client reconnected")
-				default:
-					close(ctrlClientConnected)
-					scopedLogger.Debug().Msg("first native ctrl socket client connected")
-				}
-			}
-
-			go handleClient(conn)
-		}
-	}()
-
-	return listener
+	return videoNative.StartServer(socketPath, handleClient, isCtrl)
 }
 
 func StartVideoCtrlSocketServer() {
@@ -194,72 +112,7 @@ func StartVideoDataSocketServer() {
 }
 
 func handleCtrlClient(conn net.Conn) {
-	defer conn.Close()
-
-	scopedLogger := videoLogger.With().
-		Str("addr", conn.RemoteAddr().String()).
-		Str("type", "ctrl").
-		Logger()
-
-	scopedLogger.Info().Msg("native ctrl socket client connected")
-	if ctrlSocketConn != nil {
-		scopedLogger.Debug().Msg("closing existing native socket connection")
-		ctrlSocketConn.Close()
-	}
-
-	ctrlSocketConn = conn
-
-	// Restore HDMI EDID if applicable. Guarded so a reconnect does not re-apply it.
-	go restoreHdmiEdidOnce()
-
-	readBuf := make([]byte, 4096)
-	for {
-		n, err := conn.Read(readBuf)
-		if err != nil {
-			scopedLogger.Warn().Err(err).Msg("error reading from ctrl sock")
-			break
-		}
-
-		ctrlResp := CtrlResponse{}
-		err = json.Unmarshal(readBuf[:n], &ctrlResp)
-		if err != nil {
-			scopedLogger.Warn().Err(err).Str("data", string(readBuf[:n])).Msg("error parsing ctrl sock msg")
-			continue
-		}
-		scopedLogger.Trace().Interface("data", ctrlResp).Msg("ctrl sock msg")
-
-		if ctrlResp.Seq != 0 {
-			responseChan, ok := ongoingRequests[ctrlResp.Seq]
-			if ok {
-				responseChan <- &ctrlResp
-			}
-		}
-		switch ctrlResp.Event {
-		case "video_input_state":
-			HandleVideoStateMessage(ctrlResp)
-		case "jpeg_ready":
-			select {
-			case jpegReadyCh <- struct{}{}:
-			default:
-			}
-		case "jpeg_failed":
-			reason := "native reported a failed capture"
-			if ctrlResp.Data != nil {
-				var payload struct {
-					Error string `json:"error"`
-				}
-				if json.Unmarshal(ctrlResp.Data, &payload) == nil && payload.Error != "" {
-					reason = payload.Error
-				}
-			}
-			select {
-			case jpegFailedCh <- reason:
-			default:
-			}
-		}
-	}
-
-	scopedLogger.Debug().Msg("ctrl sock disconnected")
+	videoNative.HandleCtrl(conn)
 }
 
 func handleVideoClient(conn net.Conn) {
@@ -296,94 +149,8 @@ func handleVideoClient(conn net.Conn) {
 	}
 }
 
-func startVideoBinaryWithLock(binaryPath string) (*exec.Cmd, error) {
-	videoCmdLock.Lock()
-	defer videoCmdLock.Unlock()
-
-	cmd, err := startVideoBinary(binaryPath)
-	if err != nil {
-		return nil, err
-	}
-	videoCmd = cmd
-	return cmd, nil
-}
-
-func restartVideoBinary(binaryPath string) error {
-	time.Sleep(10 * time.Second)
-	// restart the binary
-	videoLogger.Info().Msg("restarting kvm_video binary")
-	cmd, err := startVideoBinary(binaryPath)
-	if err != nil {
-		videoLogger.Warn().Err(err).Msg("failed to restart binary")
-	}
-	videoCmd = cmd
-	return err
-}
-
-func superviseVideoBinary(binaryPath string) error {
-	videoCmdLock.Lock()
-	defer videoCmdLock.Unlock()
-
-	if videoCmd == nil || videoCmd.Process == nil {
-		return restartVideoBinary(binaryPath)
-	}
-
-	err := videoCmd.Wait()
-
-	if err == nil {
-		videoLogger.Info().Err(err).Msg("kvm_video binary exited with no error")
-	} else if exiterr, ok := err.(*exec.ExitError); ok {
-		videoLogger.Warn().Int("exit_code", exiterr.ExitCode()).Msg("kvm_video binary exited with error")
-	} else {
-		videoLogger.Warn().Err(err).Msg("kvm_video binary exited with unknown error")
-	}
-
-	return restartVideoBinary(binaryPath)
-}
-
 func ExtractAndRunVideoBin() error {
-	binaryPath := "/userdata/picokvm/bin/kvm_video"
-
-	// Make the binary executable
-	if err := os.Chmod(binaryPath, 0755); err != nil {
-		return fmt.Errorf("failed to make binary executable: %w", err)
-	}
-	// Run the binary in the background
-	cmd, err := startVideoBinaryWithLock(binaryPath)
-	if err != nil {
-		return fmt.Errorf("failed to start binary: %w", err)
-	}
-
-	// check if the binary is still running every 10 seconds
-	go func() {
-		for {
-			select {
-			case <-appCtx.Done():
-				videoLogger.Info().Msg("stopping native binary supervisor")
-				return
-			default:
-				err := superviseVideoBinary(binaryPath)
-				if err != nil {
-					videoLogger.Warn().Err(err).Msg("failed to supervise native binary")
-					time.Sleep(1 * time.Second) // Add a short delay to prevent rapid successive calls
-				}
-			}
-		}
-	}()
-
-	go func() {
-		<-appCtx.Done()
-		videoLogger.Info().Int("pid", cmd.Process.Pid).Msg("killing process")
-		err := cmd.Process.Kill()
-		if err != nil {
-			videoLogger.Warn().Err(err).Msg("failed to kill process")
-			return
-		}
-	}()
-
-	videoLogger.Info().Int("pid", cmd.Process.Pid).Msg("kvm_video binary started")
-
-	return nil
+	return videoNative.Run()
 }
 
 // Restore the HDMI EDID from the config. The app is the source of truth: the
@@ -429,4 +196,156 @@ func restoreHdmiEdidOnce() {
 	if restoreHdmiEdid() {
 		edidRestored = true
 	}
+}
+
+// audio
+
+var audioNative = nativeipc.New(nativeipc.Options{
+	Name:          "audio",
+	SocketPath:    "/var/run/kvm_audio.sock",
+	BinaryPath:    "/userdata/picokvm/bin/kvm_audio",
+	CtrlType:      "audio_ctrl",
+	Logger:        audioLogger,
+	AppCtx:        appCtxFunc,
+	Start:         nativeipc.Launcher(audioLogger),
+	Timeout:       5 * time.Second,
+	RestartDelay:  10 * time.Second,
+	SerializeCall: true,
+})
+
+var audioCtrlSocketListener net.Listener
+
+func CallAudioCtrlAction(action string, params map[string]interface{}) (*CtrlResponse, error) {
+	return audioNative.Call(action, params)
+}
+
+func StartAudioSocketServer(socketPath string, handleClient func(net.Conn), isCtrl bool) net.Listener {
+	return audioNative.StartServer(socketPath, handleClient, isCtrl)
+}
+
+func StartAudioCtrlSocketServer() {
+	audioCtrlSocketListener = StartAudioSocketServer("/var/run/kvm_audio.sock", handleAudioCtrlClient, true)
+	audioLogger.Debug().Msg("audio ctrl sock started")
+}
+
+func handleAudioCtrlClient(conn net.Conn) {
+	audioNative.HandleCtrl(conn)
+}
+
+func ExtractAndRunAudioBin() error {
+	return audioNative.Run()
+}
+
+// display
+
+var displayNative = nativeipc.New(nativeipc.Options{
+	Name:          "display",
+	SocketPath:    "/var/run/kvm_display.sock",
+	BinaryPath:    "/userdata/picokvm/bin/kvm_display",
+	CtrlType:      "display_ctrl",
+	Logger:        displayLogger,
+	AppCtx:        appCtxFunc,
+	Start:         nativeipc.Launcher(displayLogger),
+	Timeout:       3 * time.Second,
+	RestartDelay:  10 * time.Second,
+	SerializeCall: true,
+	DropDuplicate: true,
+})
+
+var displayCtrlSocketListener net.Listener
+
+func CallDisplayCtrlAction(action string, params map[string]interface{}) (*CtrlResponse, error) {
+	return displayNative.Call(action, params)
+}
+
+func waitDisplayCtrlClientConnected() {
+	displayNative.WaitConnected()
+}
+
+func StartDisplaySocketServer(socketPath string, handleClient func(net.Conn), isCtrl bool) net.Listener {
+	return displayNative.StartServer(socketPath, handleClient, isCtrl)
+}
+
+func StartDisplayCtrlSocketServer() {
+	displayCtrlSocketListener = StartDisplaySocketServer("/var/run/kvm_display.sock", handleDisplayCtrlClient, true)
+	displayLogger.Debug().Msg("display ctrl sock started")
+}
+
+func handleDisplayCtrlClient(conn net.Conn) {
+	displayNative.HandleCtrl(conn)
+}
+
+func ExtractAndRunDisplayBin() error {
+	return displayNative.Run()
+}
+
+// vpn
+
+var vpnNative = nativeipc.New(nativeipc.Options{
+	Name:          "vpn",
+	SocketPath:    "/var/run/kvm_vpn.sock",
+	BinaryPath:    "/userdata/picokvm/bin/kvm_vpn",
+	CtrlType:      "vpn_ctrl",
+	Logger:        vpnLogger,
+	AppCtx:        appCtxFunc,
+	Start:         nativeipc.Launcher(vpnLogger),
+	Timeout:       30 * time.Second,
+	RestartDelay:  10 * time.Second,
+	SerializeCall: false,
+	DropDuplicate: true,
+	LogDropped:    true,
+})
+
+var vpnCtrlSocketListener net.Listener
+
+func CallVpnCtrlAction(action string, params map[string]interface{}) (*CtrlResponse, error) {
+	return vpnNative.Call(action, params)
+}
+
+func waitVpnCtrlClientConnected() {
+	vpnNative.WaitConnected()
+}
+
+func StartVpnSocketServer(socketPath string, handleClient func(net.Conn), isCtrl bool) net.Listener {
+	return vpnNative.StartServer(socketPath, handleClient, isCtrl)
+}
+
+func StartVpnCtrlSocketServer() {
+	vpnCtrlSocketListener = StartVpnSocketServer("/var/run/kvm_vpn.sock", handleVpnCtrlClient, true)
+	vpnLogger.Debug().Msg("vpn ctrl sock started")
+}
+
+func handleVpnCtrlClient(conn net.Conn) {
+	vpnNative.HandleCtrl(conn)
+}
+
+func ExtractAndRunVpnBin() error {
+	return vpnNative.Run()
+}
+
+// The hooks are wired here instead of in the service declarations: those callbacks
+// reach back into the wrappers above (restoreHdmiEdidOnce -> CallCtrlAction ->
+// videoNative), which Go rejects as an initialization cycle when it happens inside a
+// package level variable declaration.
+func init() {
+	videoNative.SetOnConnect(func() { go restoreHdmiEdidOnce() })
+	videoNative.SetOnEvent(handleVideoNativeEvent)
+
+	audioNative.SetOnEvent(func(ctrlResp CtrlResponse) {
+		if ctrlResp.Event == "audio_input_state" {
+			HandleAudioStateMessage(ctrlResp)
+		}
+	})
+
+	displayNative.SetOnEvent(func(ctrlResp CtrlResponse) {
+		if ctrlResp.Event == "display_action" {
+			HandleDisplayActionMessage(ctrlResp)
+		}
+	})
+
+	vpnNative.SetOnEvent(func(ctrlResp CtrlResponse) {
+		if ctrlResp.Event == "vpn_display_update" {
+			HandleVpnDisplayUpdateMessage(ctrlResp)
+		}
+	})
 }

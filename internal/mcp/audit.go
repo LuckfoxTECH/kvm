@@ -91,18 +91,18 @@ func auditTool(name string, next server.ToolHandlerFunc) server.ToolHandlerFunc 
 		start := time.Now()
 		defer func() {
 			duration := time.Since(start)
-			event := log().Info()
+			event := logger.Info()
 			status := "ok"
 			message := ""
 			switch {
 			case err != nil:
 				status = "error"
 				message = err.Error()
-				event = log().Warn()
+				event = logger.Warn()
 			case result != nil && result.IsError:
 				status = "tool_error"
 				message = resultText(result)
-				event = log().Warn()
+				event = logger.Warn()
 			}
 			args := summarizeArgs(request.GetArguments())
 

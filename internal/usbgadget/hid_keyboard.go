@@ -252,7 +252,7 @@ type KeyboardState struct {
 	Reported bool `json:"reported"`
 
 	// raw is the original LED bitmap reported by the host. It is unexported so
-	// the JSON-RPC wire format is unchanged; Byte() exposes it to hidrpc.
+	// the JSON-RPC wire format is unchanged; Byte() exposes it to HID RPC.
 	raw byte
 }
 

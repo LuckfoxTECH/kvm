@@ -2,6 +2,7 @@ package kvm
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,12 +18,14 @@ import (
 	"syscall"
 	"time"
 
+	"kvm/internal/nbd"
+	"kvm/internal/uploadlimit"
+	"kvm/resource"
+
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/pion/webrtc/v4"
 	"github.com/psanford/httpreadat"
-
-	"kvm/resource"
 )
 
 func writeFile(path string, data string) error {
@@ -193,7 +196,7 @@ func mountImage(imagePath string) error {
 	return nil
 }
 
-var nbdDevice *NBDDevice
+var nbdDevice *nbd.Device
 
 const imagesFolder = "/userdata/picokvm/share"
 const SDImagesFolder = "/mnt/sdcard"
@@ -711,7 +714,7 @@ func rpcMountWithHTTP(url string, mode VirtualMediaMode) error {
 	virtualMediaStateMutex.Unlock()
 
 	logger.Debug().Msg("Starting nbd device")
-	nbdDevice = NewNBDDevice()
+	nbdDevice = newNBDDevice()
 	err = nbdDevice.Start()
 	if err != nil {
 		logger.Warn().Err(err).Msg("failed to start nbd device")
@@ -748,7 +751,7 @@ func rpcMountWithWebRTC(filename string, size int64, mode VirtualMediaMode) erro
 
 	logger.Debug().Interface("currentVirtualMediaState", currentVirtualMediaState).Msg("currentVirtualMediaState")
 	logger.Debug().Msg("Starting nbd device")
-	nbdDevice = NewNBDDevice()
+	nbdDevice = newNBDDevice()
 	err := nbdDevice.Start()
 	if err != nil {
 		logger.Warn().Err(err).Msg("failed to start nbd device")
@@ -863,6 +866,16 @@ func rpcMountWithSDStorage(filename string, mode VirtualMediaMode) error {
 	}
 	persistVirtualMediaState(currentVirtualMediaState)
 	return nil
+}
+
+// newNBDDevice builds the block device with this daemon's logger and the virtual
+// media backend.
+func newNBDDevice() *nbd.Device {
+	return nbd.New(&nbd.Options{
+		Backend:  remoteImageBackend{},
+		Logger:   nbdLogger,
+		ReadOnly: true,
+	})
 }
 
 type StorageSpace struct {
@@ -1316,10 +1329,10 @@ func handleUploadHttp(c *gin.Context) {
 	for {
 		n, err := reader.Read(buffer)
 		if err != nil && err != io.EOF {
-			if isBodyTooLarge(err) {
+			if uploadlimit.IsBodyTooLarge(err) {
 				// A body sent without a Content-Length is only cut off here, after the
 				// limiter has already let the request through.
-				c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": storageUploadRejectedMessage(uploadId)})
+				c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": uploadLimit.RejectedMessage(uploadId)})
 				return
 			}
 			logger.Warn().Err(err).Str("uploadId", uploadId).Msg("failed to read from request body")
@@ -1617,7 +1630,7 @@ type SDMountStatusResponse struct {
 
 func rpcGetSDMountStatus() (*SDMountStatusResponse, error) {
 	// If system is booting from SD card, SD storage is not available as separate mount
-	if IsBootFromSD() {
+	if hwBox.IsBootFromSD() {
 		return &SDMountStatusResponse{Status: SDMountFail, Reason: "boot_device"}, nil
 	}
 
@@ -1833,4 +1846,132 @@ func updateMtp(withSD bool) error {
 func updateMtpWithSDStatus() error {
 	resp, _ := rpcGetSDMountStatus()
 	return updateMtp(resp.Status == SDMountOK)
+}
+
+// nbd backend
+
+// remoteImageBackend serves whatever virtual media is mounted right now to the
+// block device, so the kernel sees the remote image as a disk.
+type remoteImageBackend struct{}
+
+func (r remoteImageBackend) ReadAt(p []byte, off int64) (n int, err error) {
+	virtualMediaStateMutex.RLock()
+	logger.Debug().Interface("currentVirtualMediaState", currentVirtualMediaState).Msg("currentVirtualMediaState")
+	logger.Debug().Int64("read size", int64(len(p))).Int64("off", off).Msg("read size and off")
+	if currentVirtualMediaState == nil {
+		return 0, errors.New("image not mounted")
+	}
+	source := currentVirtualMediaState.Source
+	mountedImageSize := currentVirtualMediaState.Size
+	virtualMediaStateMutex.RUnlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	readLen := int64(len(p))
+	if off+readLen > mountedImageSize {
+		readLen = mountedImageSize - off
+	}
+	var data []byte
+	switch source {
+	case WebRTC:
+		data, err = webRTCDiskReader.Read(ctx, off, readLen)
+		if err != nil {
+			return 0, err
+		}
+		n = copy(p, data)
+		return n, nil
+	case HTTP:
+		return httpRangeReader.ReadAt(p, off)
+	default:
+		return 0, errors.New("unknown image source")
+	}
+}
+
+func (r remoteImageBackend) WriteAt(p []byte, off int64) (n int, err error) {
+	return 0, errors.New("not supported")
+}
+
+func (r remoteImageBackend) Size() (int64, error) {
+	virtualMediaStateMutex.Lock()
+	defer virtualMediaStateMutex.Unlock()
+	if currentVirtualMediaState == nil {
+		return 0, errors.New("no virtual media state")
+	}
+	return currentVirtualMediaState.Size, nil
+}
+
+func (r remoteImageBackend) Sync() error {
+	return nil
+}
+
+// ---------------------------------------------------------------------------
+// WebRTC disk reads
+// ---------------------------------------------------------------------------
+
+// DiskReadRequest is the payload sent to the browser to read a byte range of the
+// mounted WebRTC image.
+type DiskReadRequest struct {
+	Start uint64 `json:"start"`
+	End   uint64 `json:"end"`
+}
+
+// diskReadChan carries the browser's reply for the read currently in flight.
+var diskReadChan = make(chan []byte, 1)
+
+// WebRTCDiskReader reads the mounted WebRTC image through the browser: the peer
+// connection owns the image bytes, so every read is a request/reply on the disk
+// data channel.
+type WebRTCDiskReader struct{}
+
+var webRTCDiskReader WebRTCDiskReader
+
+func (w *WebRTCDiskReader) Read(ctx context.Context, offset int64, size int64) ([]byte, error) {
+	virtualMediaStateMutex.RLock()
+	if currentVirtualMediaState == nil {
+		virtualMediaStateMutex.RUnlock()
+		return nil, errors.New("image not mounted")
+	}
+	if currentVirtualMediaState.Source != WebRTC {
+		virtualMediaStateMutex.RUnlock()
+		return nil, errors.New("image not mounted from webrtc")
+	}
+	mountedImageSize := currentVirtualMediaState.Size
+	virtualMediaStateMutex.RUnlock()
+	end := offset + size
+	if end > mountedImageSize {
+		end = mountedImageSize
+	}
+	req := DiskReadRequest{
+		Start: uint64(offset),
+		End:   uint64(end),
+	}
+	jsonBytes, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+
+	session := currentSession.Load()
+	if session == nil || session.DiskChannel == nil {
+		return nil, errors.New("not active session")
+	}
+
+	logger.Debug().Str("request", string(jsonBytes)).Msg("reading from webrtc")
+	err = session.DiskChannel.SendText(string(jsonBytes))
+	if err != nil {
+		return nil, err
+	}
+	var buf []byte
+	for {
+		select {
+		case data := <-diskReadChan:
+			buf = data[16:]
+		case <-ctx.Done():
+			return nil, context.Canceled
+		}
+		if len(buf) >= int(end-offset) {
+			break
+		}
+	}
+	return buf, nil
 }
