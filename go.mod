@@ -13,7 +13,6 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/guregu/null/v6 v6.0.0
 	github.com/gwatts/rootcerts v0.0.0-20240401182218-3ab9db955caf
-	github.com/hanwen/go-fuse/v2 v2.8.0
 	github.com/mark3labs/mcp-go v0.52.0
 	github.com/pion/ice/v4 v4.0.10
 	github.com/pion/logging v0.2.3

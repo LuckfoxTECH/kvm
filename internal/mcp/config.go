@@ -55,7 +55,7 @@ func handleSetConfig(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	log().Info().Bool("enabled", *req.Enabled).Msg("MCP server toggled via management API")
+	logger.Info().Bool("enabled", *req.Enabled).Msg("MCP server toggled via management API")
 	c.JSON(http.StatusOK, ConfigView())
 }
 
@@ -76,7 +76,7 @@ func handleRegenerateKey(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	log().Info().Msg("MCP API key regenerated via management API")
+	logger.Info().Msg("MCP API key regenerated via management API")
 	// the plaintext key is returned exactly once, the caller has to store it
 	c.JSON(http.StatusOK, gin.H{"apiKey": key})
 }

@@ -1,13 +1,16 @@
 package kvm
 
 import (
+	"bytes"
+	"encoding/binary"
 	"fmt"
+	"net"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 
 	"kvm/internal/network"
-	"kvm/internal/timesync"
-	"kvm/internal/udhcpc"
 
 	"github.com/guregu/null/v6"
 )
@@ -60,7 +63,7 @@ func initNetwork() error {
 	applyProxyEnvironment(config.NetworkConfig)
 
 	state, err := network.NewNetworkInterfaceState(&network.NetworkInterfaceOptions{
-		DefaultHostname: GetDefaultHostname(),
+		DefaultHostname: hwBox.DefaultHostname(),
 		InterfaceName:   NetIfName,
 		NetworkConfig:   config.NetworkConfig,
 		Logger:          networkLogger,
@@ -70,7 +73,7 @@ func initNetwork() error {
 		OnInitialCheck: func(state *network.NetworkInterfaceState) {
 			networkStateChanged()
 		},
-		OnDhcpLeaseChange: func(lease *udhcpc.Lease) {
+		OnDhcpLeaseChange: func(lease *network.DHCPLease) {
 			networkStateChanged()
 
 			current := currentSession.Load()
@@ -125,7 +128,7 @@ func rpcGetNetworkState() network.RpcNetworkState {
 
 func rpcGetNetworkSettings() network.RpcNetworkSettings {
 	rpcSettings := networkState.RpcGetNetworkSettings()
-	hostname := GetHostname()
+	hostname := hwBox.Hostname()
 	rpcSettings.Hostname = null.NewString(hostname, hostname != "")
 	return rpcSettings
 }
@@ -169,8 +172,8 @@ func rpcSetNetworkSettings(settings network.RpcNetworkSettings) (*network.RpcNet
 
 func rpcGetTimeSyncServers() map[string]interface{} {
 	return map[string]interface{}{
-		"ntp":  timesync.DefaultNTPServers(),
-		"http": timesync.DefaultHTTPUrls(),
+		"ntp":  network.DefaultNTPServers(),
+		"http": network.DefaultHTTPUrls(),
 	}
 }
 
@@ -198,4 +201,131 @@ func rpcSetEthernetMacAddress(macAddress string) (interface{}, error) {
 		return nil, fmt.Errorf("failed to write %s: %w", ethernetMacAddressPath, err)
 	}
 	return networkState.RpcGetNetworkState(), nil
+}
+
+// wol
+
+// SendWOLMagicPacket sends a Wake-on-LAN magic packet to the specified MAC address
+func rpcSendWOLMagicPacket(macAddress string) error {
+	// Parse the MAC address
+	mac, err := net.ParseMAC(macAddress)
+	if err != nil {
+		return ErrorfL(wolLogger, "invalid MAC address", err)
+	}
+
+	// Create the magic packet
+	packet := createMagicPacket(mac)
+
+	// Set up UDP connection
+	conn, err := net.Dial("udp", "255.255.255.255:9")
+	if err != nil {
+		return ErrorfL(wolLogger, "failed to establish UDP connection", err)
+	}
+	defer conn.Close()
+
+	// Send the packet
+	_, err = conn.Write(packet)
+	if err != nil {
+		return ErrorfL(wolLogger, "failed to send WOL packet", err)
+	}
+
+	wolLogger.Info().Str("mac", macAddress).Msg("WOL packet sent")
+
+	return nil
+}
+
+// createMagicPacket creates a Wake-on-LAN magic packet
+func createMagicPacket(mac net.HardwareAddr) []byte {
+	var buf bytes.Buffer
+
+	// Write 6 bytes of 0xFF
+	buf.Write(bytes.Repeat([]byte{0xFF}, 6))
+
+	// Write the target MAC address 16 times
+	for i := 0; i < 16; i++ {
+		_ = binary.Write(&buf, binary.BigEndian, mac)
+	}
+
+	return buf.Bytes()
+}
+
+// mdns
+
+var mDNS *network.MDNS
+
+func initMdns() error {
+	m, err := network.NewMDNS(&network.MDNSOptions{
+		Logger: logger,
+		LocalNames: []string{
+			networkState.GetHostname(),
+			networkState.GetFQDN(),
+		},
+		ListenOptions: &network.MDNSListenOptions{
+			IPv4: true,
+			IPv6: true,
+		},
+	})
+	if err != nil {
+		return err
+	}
+
+	// do not start the server yet, as we need to wait for the network state to be set
+	mDNS = m
+
+	return nil
+}
+
+// timesync
+
+var (
+	timeSync       *network.TimeSync
+	builtTimestamp string
+)
+
+func isTimeSyncNeeded() bool {
+	if builtTimestamp == "" {
+		timesyncLogger.Warn().Msg("built timestamp is not set, time sync is needed")
+		return true
+	}
+
+	ts, err := strconv.Atoi(builtTimestamp)
+	if err != nil {
+		timesyncLogger.Warn().Str("error", err.Error()).Msg("failed to parse built timestamp")
+		return true
+	}
+
+	// builtTimestamp is UNIX timestamp in seconds
+	builtTime := time.Unix(int64(ts), 0)
+	now := time.Now()
+
+	if now.Sub(builtTime) < 0 {
+		timesyncLogger.Warn().
+			Str("built_time", builtTime.Format(time.RFC3339)).
+			Str("now", now.Format(time.RFC3339)).
+			Msg("system time is behind the built time, time sync is needed")
+		return true
+	}
+
+	return false
+}
+
+func initTimeSync() {
+	timeSync = network.NewTimeSync(&network.TimeSyncOptions{
+		Logger:        timesyncLogger,
+		NetworkConfig: config.NetworkConfig,
+		PreCheckFunc: func() (bool, error) {
+			if !networkState.IsOnline() {
+				return false, nil
+			}
+			return true, nil
+		},
+	})
+}
+
+func initTimeZone() {
+	LoadConfig()
+	_, err := CallDisplayCtrlAction("set_timezone", map[string]interface{}{"timezone": config.TimeZone})
+	if err != nil {
+		timesyncLogger.Error().Err(err).Msg("failed to set time zone")
+	}
 }
