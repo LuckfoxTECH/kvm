@@ -372,6 +372,10 @@ var (
 // WebsocketPingInterval is the interval at which the websocket client sends ping messages
 const WebsocketPingInterval = 15 * time.Second
 
+// Password bounds (ported from upstream #1185/#1290): 72 is bcrypt's input limit.
+const MinPasswordLength = 8
+const MaxPasswordLength = 72
+
 var (
 	metricConnectionLastPingTimestamp = promauto.NewGaugeVec(
 		prometheus.GaugeOpts{
@@ -1488,9 +1492,24 @@ func handleDeviceUIConfig(c *gin.Context) {
 }
 
 func handleSetup(c *gin.Context) {
+	// Port of upstream #1271: the setup endpoint is publicly reachable on
+	// unconfigured devices, so rate-limit failed attempts with the same
+	// per-IP limiter used for login.
+	ip := c.ClientIP()
+	if allowed, retryAfter := CheckRateLimit(ip); !allowed {
+		secs := int(retryAfter.Seconds())
+		c.Header("Retry-After", fmt.Sprintf("%d", secs))
+		c.JSON(http.StatusTooManyRequests, gin.H{
+			"error":       "Too many failed attempts. Please try again later.",
+			"retry_after": secs,
+		})
+		return
+	}
+
 	var req SetupRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		RecordFailure(ip)
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
 		return
 	}
 
@@ -1504,6 +1523,7 @@ func handleSetup(c *gin.Context) {
 	}
 
 	if req.LocalAuthMode != "password" && req.LocalAuthMode != "noPassword" {
+		RecordFailure(ip)
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid localAuthMode"})
 		return
 	}
@@ -1511,7 +1531,20 @@ func handleSetup(c *gin.Context) {
 	var passwordHash string
 	if req.LocalAuthMode == "password" {
 		if req.Password == "" {
+			RecordFailure(ip)
 			c.JSON(http.StatusBadRequest, gin.H{"error": "Password is required for password mode"})
+			return
+		}
+
+		// Port of upstream #1185/#1290 bounds (72 is bcrypt's input limit).
+		if len(req.Password) < MinPasswordLength {
+			RecordFailure(ip)
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Password must be at least 8 characters"})
+			return
+		}
+		if len(req.Password) > MaxPasswordLength {
+			RecordFailure(ip)
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Password must be at most 72 characters"})
 			return
 		}
 
