@@ -304,9 +304,7 @@ func handleSerialWS(c *gin.Context) {
 		Str("source", source).
 		Logger()
 
-	wsCon, err := websocket.Accept(c.Writer, c.Request, &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
-	})
+	wsCon, err := websocket.Accept(c.Writer, c.Request, &websocket.AcceptOptions{})
 	if err != nil {
 		c.Status(500)
 		return

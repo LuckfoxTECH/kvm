@@ -240,7 +240,7 @@ func handleDevUnlock(c *gin.Context) {
 	RecordSuccess(ip)
 	RecordGlobalSuccess()
 
-	ticket, expires, err := issueDevUnlockTicket(cookieValue(c, "authToken"))
+	ticket, expires, err := issueDevUnlockTicket(cookieValue(c, localAuthCookieName(c.Request)))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create unlock ticket"})
 		return

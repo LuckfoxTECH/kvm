@@ -169,17 +169,19 @@ func dropAllLocalSessions() {
 }
 
 // setAuthCookie stores a session token in the browser. The cookie is httpOnly,
-// Secure whenever the request came in over TLS, and SameSite=Lax so a page on
-// another site cannot drive the device with the ambient cookie.
+// Secure whenever the request came in over TLS (under a different name, since a
+// browser will not let an HTTP response replace a Secure cookie), and
+// SameSite=Strict so neither cross-site fetches nor linked navigations carry
+// the ambient cookie. Port of upstream #1886.
 func setAuthCookie(c *gin.Context, token string) {
-	c.SetSameSite(http.SameSiteLaxMode)
-	c.SetCookie("authToken", token, 0, "/", "", c.Request.TLS != nil, true)
+	c.SetSameSite(http.SameSiteStrictMode)
+	c.SetCookie(localAuthCookieName(c.Request), token, 0, "/", "", c.Request.TLS != nil, true)
 }
 
 // clearAuthCookie removes the session cookie from the browser.
 func clearAuthCookie(c *gin.Context) {
-	c.SetSameSite(http.SameSiteLaxMode)
-	c.SetCookie("authToken", "", -1, "/", "", c.Request.TLS != nil, true)
+	c.SetSameSite(http.SameSiteStrictMode)
+	c.SetCookie(localAuthCookieName(c.Request), "", -1, "/", "", c.Request.TLS != nil, true)
 }
 
 // cookieValue returns a cookie value, or "" when the cookie is absent.
