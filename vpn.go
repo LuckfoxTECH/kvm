@@ -14,6 +14,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"kvm/internal/vpntool"
 )
 
 type TailScaleSettings struct {
@@ -410,7 +412,7 @@ func rpcStartFrpc(frpcToml string) error {
 		if err := os.WriteFile(frpcTomlPath, []byte(frpcToml), 0600); err != nil {
 			return err
 		}
-		cmd := exec.Command(resolveVpnToolBinary("frpc", "frpc"), "-c", frpcTomlPath)
+		cmd := exec.Command(vpntool.ResolveBinary("frpc", "frpc"), "-c", frpcTomlPath)
 		cmd.Stdout = nil
 		cmd.Stderr = nil
 		logFile, err := os.OpenFile(frpcLogPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
@@ -465,7 +467,6 @@ type NpcStatus struct {
 
 var (
 	npcLogPath     = "/tmp/npc.log"
-	npcLegacyPath  = "/usr/bin/npc/npc"
 	npcLogTailSize = 50
 )
 
@@ -478,7 +479,7 @@ func npcRunning() bool {
 // path is registered on the npc tool spec, so both the version manager and the
 // launcher agree on where the binary is.
 func resolveNpcBinary() string {
-	return resolveVpnToolBinary("npc", "npc")
+	return vpntool.ResolveBinary("npc", "npc")
 }
 
 func rpcGetNpcLog() (string, error) {
@@ -663,7 +664,7 @@ func rpcStartCloudflared(token string) error {
 	if token == "" {
 		return fmt.Errorf("cloudflared token is empty")
 	}
-	cmd := exec.Command(resolveVpnToolBinary("cloudflared", "cloudflared"), "tunnel", "run", "--token", token)
+	cmd := exec.Command(vpntool.ResolveBinary("cloudflared", "cloudflared"), "tunnel", "run", "--token", token)
 	logFile, err := os.OpenFile(cloudflaredLogPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
 	if err != nil {
 		return err
@@ -785,7 +786,7 @@ func rpcGetEasyTierLog() (string, error) {
 }
 
 func rpcGetEasyTierNodeInfo() (string, error) {
-	cmd := exec.Command(resolveVpnToolBinary("easytier", "easytier-cli"), "node")
+	cmd := exec.Command(vpntool.ResolveBinary("easytier", "easytier-cli"), "node")
 	output, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("failed to get easytier node info: %w", err)
@@ -845,7 +846,7 @@ func rpcStartEasyTier(configMode, name, secret, node, configFile string) error {
 		return err
 	}
 
-	cmd := exec.Command(resolveVpnToolBinary("easytier", "easytier-core"), args...)
+	cmd := exec.Command(vpntool.ResolveBinary("easytier", "easytier-core"), args...)
 	cmd.Stdout = nil
 	cmd.Stderr = nil
 	logFile, err := os.OpenFile(easytierLogPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
@@ -942,7 +943,7 @@ func rpcGetVntLog() (string, error) {
 }
 
 func rpcGetVntInfo() (string, error) {
-	cmd := exec.Command(resolveVpnToolBinary("vnt", "vnt-cli"), "--info")
+	cmd := exec.Command(vpntool.ResolveBinary("vnt", "vnt-cli"), "--info")
 	output, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("failed to get vnt info: %w", err)
@@ -1010,7 +1011,7 @@ func rpcStartVnt(configMode, token, deviceId, name, serverAddr, configFile strin
 		args = append(args, "--compressor", "lz4")
 	}
 
-	cmd := exec.Command(resolveVpnToolBinary("vnt", "vnt-cli"), args...)
+	cmd := exec.Command(vpntool.ResolveBinary("vnt", "vnt-cli"), args...)
 	cmd.Stdout = nil
 	cmd.Stderr = nil
 	logFile, err := os.OpenFile(vntLogPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
@@ -1122,7 +1123,7 @@ func rpcGetVnt2Info() (string, error) {
 		return "", fmt.Errorf("vnt2 control service is disabled, set a control port to use info")
 	}
 	cmd := exec.Command(
-		resolveVpnToolBinary("vnt2", "vnt2_ctrl"),
+		vpntool.ResolveBinary("vnt2", "vnt2_ctrl"),
 		"--port", strconv.Itoa(port),
 		"info",
 	)
@@ -1198,7 +1199,7 @@ func rpcStartVnt2(configMode, networkCode, deviceId, name, serverAddr, configFil
 	}
 	args = append(args, "--ctrl-port", strconv.Itoa(ctrlPort))
 
-	cmd := exec.Command(resolveVpnToolBinary("vnt2", "vnt2_cli"), args...)
+	cmd := exec.Command(vpntool.ResolveBinary("vnt2", "vnt2_cli"), args...)
 	logFile, err := os.OpenFile(vnt2LogPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
 	if err != nil {
 		return fmt.Errorf("failed to open vnt2 log file: %w", err)

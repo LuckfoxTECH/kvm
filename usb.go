@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"kvm/internal/jiggler"
 	"kvm/internal/mcp"
 	"kvm/internal/usbgadget"
 )
@@ -872,4 +873,35 @@ func rpcReinitializeUsbGadget() error {
 	usbLogger.Info().Msg("USB gadget reinitialized successfully")
 	usbLogger.Info().Msgf("USB state after reinit: %s", usbFingerprintText())
 	return nil
+}
+
+// jiggler
+
+// inputJiggler keeps the remote host awake while the device is enabled for it, but
+// only when nobody is operating the device: the activity clock is the one the gadget
+// resets on every HID report it actually sends, so a local operator and a remote MCP
+// client both count as activity. The nudge goes through the same RPC call a client
+// would use, which also refreshes that clock and keeps the pointer from being
+// reported as inactive right after a jiggle.
+var inputJiggler = jiggler.New(&jiggler.Options{
+	Move: func(x, y int) error { return rpcAbsMouseReport(x, y, 0) },
+	LastInput: func() time.Time {
+		return gadget.GetLastUserInputTime()
+	},
+	Logger: logger,
+})
+
+// initJiggler starts the background nudge loop.
+func initJiggler() {
+	inputJiggler.Start()
+}
+
+// rpcSetJigglerState toggles the nudge loop.
+func rpcSetJigglerState(enabled bool) {
+	inputJiggler.SetEnabled(enabled)
+}
+
+// rpcGetJigglerState reports whether the nudge loop is allowed to run.
+func rpcGetJigglerState() bool {
+	return inputJiggler.Enabled()
 }

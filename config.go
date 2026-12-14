@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 
+	"kvm/internal/firewall"
 	"kvm/internal/logging"
 	"kvm/internal/network"
 	"kvm/internal/usbgadget"
@@ -121,52 +122,52 @@ type Config struct {
 	DisplayRotation    string `json:"display_rotation"`
 	// DisplayBrightnessPercent is the backlight percentage (0-100), the same unit the
 	// touchscreen slider and the web UI slider use.
-	DisplayBrightnessPercent   int                    `json:"display_brightness_percent"`
-	DisplayDimAfterSec         int                    `json:"display_dim_after_sec"`
-	DisplayOffAfterSec         int                    `json:"display_off_after_sec"`
-	TLSMode                    string                 `json:"tls_mode"` // options: "self-signed", "user-defined", ""
-	UsbConfig                  *usbgadget.Config      `json:"usb_config"`
-	UsbDevices                 *usbgadget.Devices     `json:"usb_devices"`
-	NetworkConfig              *network.NetworkConfig `json:"network_config"`
-	AppliedNetworkConfig       *network.NetworkConfig `json:"applied_network_config,omitempty"`
-	DefaultLogLevel            string                 `json:"default_log_level"`
-	TailScaleAutoStart         bool                   `json:"tailscale_autostart"`
-	TailScaleXEdge             bool                   `json:"tailscale_xedge"`
-	ZeroTierNetworkID          string                 `json:"zerotier_network_id"`
-	ZeroTierAutoStart          bool                   `json:"zerotier_autostart"`
-	FrpcAutoStart              bool                   `json:"frpc_autostart"`
-	FrpcToml                   string                 `json:"frpc_toml"`
-	NpcAutoStart               bool                   `json:"npc_autostart"`
-	NpcArgs                    string                 `json:"npc_args"`
-	CloudflaredAutoStart       bool                   `json:"cloudflared_autostart"`
-	CloudflaredToken           string                 `json:"cloudflared_token"`
-	IO0Status                  bool                   `json:"io0_status"`
-	IO1Status                  bool                   `json:"io1_status"`
-	AudioMode                  string                 `json:"audio_mode"`
-	TimeZone                   string                 `json:"time_zone"`
-	LEDGreenMode               string                 `json:"led_green_mode"`
-	LEDYellowMode              string                 `json:"led_yellow_mode"`
-	AutoMountImage             *AutoMountImageConfig  `json:"auto_mount_image"`
-	EasytierAutoStart          bool                   `json:"easytier_autostart"`
-	EasytierConfig             EasytierConfig         `json:"easytier_config"`
-	VntAutoStart               bool                   `json:"vnt_autostart"`
-	VntConfig                  VntConfig              `json:"vnt_config"`
-	Vnt2AutoStart              bool                   `json:"vnt2_autostart"`
-	Vnt2Config                 Vnt2Config             `json:"vnt2_config"`
-	WireguardAutoStart         bool                   `json:"wireguard_autostart"`
-	WireguardConfig            WireguardConfig        `json:"wireguard_config"`
-	NetbirdAutoStart           bool                   `json:"netbird_autostart"`
-	NetbirdManagementURL       string                 `json:"netbird_management_url"`
-	NpuAppEnabled              bool                   `json:"npu_app_enabled"`
-	Firewall                   *FirewallConfig        `json:"firewall"`
-	APIKey                     string                 `json:"api_key"`                // MCP-only API key, used by mcp.go
-	MCPDisabled                bool                   `json:"mcp_disabled,omitempty"` // MCP server off; the zero value keeps it enabled for existing configs
-	PersistedVirtualMediaState *VirtualMediaState     `json:"persisted_virtual_media_state,omitempty"`
-	SerialBaudRate             int                    `json:"serial_baud_rate,omitempty"`
-	SerialDataBits             int                    `json:"serial_data_bits,omitempty"`
-	SerialStopBits             string                 `json:"serial_stop_bits,omitempty"`    // "1", "1.5", "2"
-	SerialParity               string                 `json:"serial_parity,omitempty"`       // "none", "odd", "even", "mark", "space"
-	SerialPortEnabled          bool                   `json:"serial_port_enabled,omitempty"` // user intent: keep the serial port open across reloads and reboots
+	DisplayBrightnessPercent   int                      `json:"display_brightness_percent"`
+	DisplayDimAfterSec         int                      `json:"display_dim_after_sec"`
+	DisplayOffAfterSec         int                      `json:"display_off_after_sec"`
+	TLSMode                    string                   `json:"tls_mode"` // options: "self-signed", "user-defined", ""
+	UsbConfig                  *usbgadget.Config        `json:"usb_config"`
+	UsbDevices                 *usbgadget.Devices       `json:"usb_devices"`
+	NetworkConfig              *network.NetworkConfig   `json:"network_config"`
+	AppliedNetworkConfig       *network.NetworkConfig   `json:"applied_network_config,omitempty"`
+	DefaultLogLevel            string                   `json:"default_log_level"`
+	TailScaleAutoStart         bool                     `json:"tailscale_autostart"`
+	TailScaleXEdge             bool                     `json:"tailscale_xedge"`
+	ZeroTierNetworkID          string                   `json:"zerotier_network_id"`
+	ZeroTierAutoStart          bool                     `json:"zerotier_autostart"`
+	FrpcAutoStart              bool                     `json:"frpc_autostart"`
+	FrpcToml                   string                   `json:"frpc_toml"`
+	NpcAutoStart               bool                     `json:"npc_autostart"`
+	NpcArgs                    string                   `json:"npc_args"`
+	CloudflaredAutoStart       bool                     `json:"cloudflared_autostart"`
+	CloudflaredToken           string                   `json:"cloudflared_token"`
+	IO0Status                  bool                     `json:"io0_status"`
+	IO1Status                  bool                     `json:"io1_status"`
+	AudioMode                  string                   `json:"audio_mode"`
+	TimeZone                   string                   `json:"time_zone"`
+	LEDGreenMode               string                   `json:"led_green_mode"`
+	LEDYellowMode              string                   `json:"led_yellow_mode"`
+	AutoMountImage             *AutoMountImageConfig    `json:"auto_mount_image"`
+	EasytierAutoStart          bool                     `json:"easytier_autostart"`
+	EasytierConfig             EasytierConfig           `json:"easytier_config"`
+	VntAutoStart               bool                     `json:"vnt_autostart"`
+	VntConfig                  VntConfig                `json:"vnt_config"`
+	Vnt2AutoStart              bool                     `json:"vnt2_autostart"`
+	Vnt2Config                 Vnt2Config               `json:"vnt2_config"`
+	WireguardAutoStart         bool                     `json:"wireguard_autostart"`
+	WireguardConfig            WireguardConfig          `json:"wireguard_config"`
+	NetbirdAutoStart           bool                     `json:"netbird_autostart"`
+	NetbirdManagementURL       string                   `json:"netbird_management_url"`
+	NpuAppEnabled              bool                     `json:"npu_app_enabled"`
+	Firewall                   *firewall.FirewallConfig `json:"firewall"`
+	APIKey                     string                   `json:"api_key"`                // MCP-only API key, used by mcp.go
+	MCPDisabled                bool                     `json:"mcp_disabled,omitempty"` // MCP server off; the zero value keeps it enabled for existing configs
+	PersistedVirtualMediaState *VirtualMediaState       `json:"persisted_virtual_media_state,omitempty"`
+	SerialBaudRate             int                      `json:"serial_baud_rate,omitempty"`
+	SerialDataBits             int                      `json:"serial_data_bits,omitempty"`
+	SerialStopBits             string                   `json:"serial_stop_bits,omitempty"`    // "1", "1.5", "2"
+	SerialParity               string                   `json:"serial_parity,omitempty"`       // "none", "odd", "even", "mark", "space"
+	SerialPortEnabled          bool                     `json:"serial_port_enabled,omitempty"` // user intent: keep the serial port open across reloads and reboots
 	// UILanguage is the interface language every client should render. It lives
 	// in the device config rather than browser storage so a fresh browser -- or a
 	// brand new device profile -- opens in the language the owner picked, and so
@@ -208,39 +209,6 @@ type MobileVirtualMouseWidget struct {
 type AutoMountImageConfig struct {
 	Filename string `json:"filename"` // e.g. "ubuntu-24.04.iso"
 	Source   string `json:"source"`   // "kvm" or "sd"
-}
-
-type FirewallConfig struct {
-	Base         FirewallBaseRule   `json:"base"`
-	Rules        []FirewallRule     `json:"rules"`
-	PortForwards []FirewallPortRule `json:"portForwards"`
-}
-
-type FirewallBaseRule struct {
-	InputPolicy   string `json:"inputPolicy"`
-	OutputPolicy  string `json:"outputPolicy"`
-	ForwardPolicy string `json:"forwardPolicy"`
-}
-
-type FirewallRule struct {
-	Chain           string   `json:"chain"`
-	SourceIP        string   `json:"sourceIP"`
-	SourcePort      *int     `json:"sourcePort,omitempty"`
-	Protocols       []string `json:"protocols"`
-	DestinationIP   string   `json:"destinationIP"`
-	DestinationPort *int     `json:"destinationPort,omitempty"`
-	Action          string   `json:"action"`
-	Comment         string   `json:"comment"`
-}
-
-type FirewallPortRule struct {
-	Chain           string   `json:"chain,omitempty"`
-	Managed         *bool    `json:"managed,omitempty"`
-	SourcePort      int      `json:"sourcePort"`
-	Protocols       []string `json:"protocols"`
-	DestinationIP   string   `json:"destinationIP"`
-	DestinationPort int      `json:"destinationPort"`
-	Comment         string   `json:"comment"`
 }
 
 type VntConfig struct {
@@ -343,14 +311,14 @@ var defaultConfig = &Config{
 	AutoMountImage:       &AutoMountImageConfig{Filename: systemInfoImageFilename, Source: "kvm"},
 	WireguardAutoStart:   false,
 	NpuAppEnabled:        false,
-	Firewall: &FirewallConfig{
-		Base: FirewallBaseRule{
+	Firewall: &firewall.FirewallConfig{
+		Base: firewall.FirewallBaseRule{
 			InputPolicy:   "accept",
 			OutputPolicy:  "accept",
 			ForwardPolicy: "accept",
 		},
-		Rules:        []FirewallRule{},
-		PortForwards: []FirewallPortRule{},
+		Rules:        []firewall.FirewallRule{},
+		PortForwards: []firewall.FirewallPortRule{},
 	},
 }
 
@@ -576,7 +544,7 @@ func LoadConfig() error {
 	}
 
 	if defaultConfig.UsbConfig.SerialNumber == "" {
-		serialNumber, err := extractSerialNumber()
+		serialNumber, err := hwBox.SerialNumber()
 		if err != nil {
 			logger.Warn().Err(err).Msg("failed to extract serial number")
 		} else {
@@ -898,3 +866,37 @@ func writeSystemInfoImg() error {
 	logger.Info().Msg("system_info.img update successfully")
 	return nil
 }
+
+// authConfigStore is the slice of the device config internal/auth owns: the
+// local credentials, the TOTP enrolment and the auth mode switch.
+//
+// It reads and writes the daemon config directly and never takes a lock. The
+// authenticator holds configLock around every read-modify-write pair, on the
+// same lock the admission checks in this package use, so a login cannot race a
+// config save.
+type authConfigStore struct{}
+
+func (authConfigStore) HashedPassword() string     { return config.HashedPassword }
+func (authConfigStore) SetHashedPassword(v string) { config.HashedPassword = v }
+
+func (authConfigStore) LocalAuthMode() string     { return config.LocalAuthMode }
+func (authConfigStore) SetLocalAuthMode(v string) { config.LocalAuthMode = v }
+
+func (authConfigStore) LocalAuthToken() string     { return config.LocalAuthToken }
+func (authConfigStore) SetLocalAuthToken(v string) { config.LocalAuthToken = v }
+
+func (authConfigStore) TotpEnabled() bool     { return config.TotpEnabled }
+func (authConfigStore) SetTotpEnabled(v bool) { config.TotpEnabled = v }
+
+func (authConfigStore) TotpSecret() string     { return config.TotpSecret }
+func (authConfigStore) SetTotpSecret(v string) { config.TotpSecret = v }
+
+func (authConfigStore) TotpLastStep() int64     { return config.TotpLastStep }
+func (authConfigStore) SetTotpLastStep(v int64) { config.TotpLastStep = v }
+
+func (authConfigStore) TotpRecoveryCodes() []string     { return config.TotpRecoveryCodes }
+func (authConfigStore) SetTotpRecoveryCodes(v []string) { config.TotpRecoveryCodes = v }
+
+// Save persists the config. The authenticator calls it with configLock held, on
+// the same terms the daemon used when this code lived in the root package.
+func (authConfigStore) Save() error { return saveConfigLocked() }

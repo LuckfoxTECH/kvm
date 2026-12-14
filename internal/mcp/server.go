@@ -173,7 +173,9 @@ type Deps struct {
 	Input  Input
 	Screen Screen
 	Key    KeyStore
-	Log    *zerolog.Logger
+
+	// Log receives MCP events. A nil logger disables log output.
+	Log *zerolog.Logger
 
 	// AuditPath is the append-only file that receives one JSON line per tool
 	// call. The daemon log is a live view for a developer session, this file is
@@ -184,17 +186,18 @@ type Deps struct {
 
 var deps Deps
 
+var (
+	nopLogger = zerolog.Nop()
+	logger    = &nopLogger
+)
+
 // Configure installs the device side. It must be called once before Start.
 func Configure(d Deps) {
 	deps = d
-}
-
-func log() *zerolog.Logger {
-	if deps.Log == nil {
-		nop := zerolog.Nop()
-		return &nop
+	logger = d.Log
+	if logger == nil {
+		logger = &nopLogger
 	}
-	return deps.Log
 }
 
 var (
@@ -268,9 +271,9 @@ func Start(port int, stdio bool) {
 	registerTools(s)
 
 	if stdio {
-		log().Info().Msg("Starting MCP stdio server")
+		logger.Info().Msg("Starting MCP stdio server")
 		if err := server.ServeStdio(s); err != nil {
-			log().Error().Err(err).Msg("MCP stdio server failed")
+			logger.Error().Err(err).Msg("MCP stdio server failed")
 		}
 		return
 	}
@@ -310,14 +313,14 @@ func reconcileListener() {
 		}
 		ln, err := net.Listen("tcp", srv.Addr)
 		if err != nil {
-			log().Error().Err(err).Str("addr", srv.Addr).Msg("MCP listener failed to bind")
+			logger.Error().Err(err).Str("addr", srv.Addr).Msg("MCP listener failed to bind")
 			return
 		}
 		listenerSrv = srv
-		log().Info().Str("addr", srv.Addr).Msg("MCP server listening")
+		logger.Info().Str("addr", srv.Addr).Msg("MCP server listening")
 		go func() {
 			if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-				log().Error().Err(err).Msg("MCP server failed")
+				logger.Error().Err(err).Msg("MCP server failed")
 			}
 		}()
 
@@ -328,15 +331,15 @@ func reconcileListener() {
 		// returns, otherwise a quick off/on would fail to bind, and an SSE stream
 		// would keep Shutdown waiting for the length of its timeout anyway.
 		if err := srv.Close(); err != nil {
-			log().Warn().Err(err).Msg("MCP server close reported an error")
+			logger.Warn().Err(err).Msg("MCP server close reported an error")
 		}
-		log().Info().Msg("MCP server stopped, port released")
+		logger.Info().Msg("MCP server stopped, port released")
 
 	case wantListening && listenerSrv != nil:
 		// already listening
 	case !wantListening && listenerSrv == nil:
 		if enabled.Load() && currentAPIKey() == "" {
-			log().Warn().Msg("MCP server enabled but no API key configured, port stays closed")
+			logger.Warn().Msg("MCP server enabled but no API key configured, port stays closed")
 		}
 	}
 }

@@ -493,7 +493,7 @@ func handleCaptureScreenshot(ctx context.Context, req mcp.CallToolRequest) (*mcp
 	if path, saveErr := deps.Screen.Save(data); saveErr == nil {
 		text += fmt.Sprintf(", saved to %s", path)
 	} else {
-		log().Warn().Err(saveErr).Msg("failed to persist screenshot")
+		logger.Warn().Err(saveErr).Msg("failed to persist screenshot")
 	}
 
 	return mcp.NewToolResultImage(text, base64.StdEncoding.EncodeToString(data), "image/jpeg"), nil

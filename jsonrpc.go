@@ -19,9 +19,12 @@ import (
 	"github.com/pion/webrtc/v4"
 	"go.bug.st/serial"
 
-	"kvm/internal/hidrpc"
+	"kvm/internal/firewall"
+	"kvm/internal/hw"
 	"kvm/internal/mcp"
+	"kvm/internal/ota"
 	"kvm/internal/usbgadget"
+	"kvm/internal/vpntool"
 	"kvm/internal/webrtcudp"
 )
 
@@ -104,7 +107,7 @@ func writeJSONRPCEvent(event string, params interface{}, session *Session) {
 func DispatchRPCRequest(request JSONRPCRequest, authSession string) (JSONRPCResponse, error) {
 	// RTC connections outlive their initial HTTP authentication.
 	configLock.Lock()
-	authorized := config.LocalAuthMode == "noPassword" || validLocalSession(authSession)
+	authorized := config.LocalAuthMode == "noPassword" || authn.ValidLocalSession(authSession)
 	configLock.Unlock()
 	if !authorized {
 		return JSONRPCResponse{
@@ -244,12 +247,12 @@ func rpcClearLocalPackage() error {
 
 func rpcGetBootStorageType() (*BootStorageTypeResponse, error) {
 	return &BootStorageTypeResponse{
-		Type: string(GetBootStorageType()),
+		Type: string(hwBox.BootStorage()),
 	}, nil
 }
 
 func rpcGetDeviceID() (string, error) {
-	return GetDeviceID(), nil
+	return hwBox.DeviceID(), nil
 }
 
 func rpcReboot(force bool) error {
@@ -616,7 +619,7 @@ func rpcGetLocalUpdateStatus() (*LocalMetadata, error) {
 }
 
 func rpcGetUpdateStatus() (*UpdateStatus, error) {
-	updateStatus, err := GetUpdateStatus(context.Background(), GetDeviceID())
+	updateStatus, err := GetUpdateStatus(context.Background(), hwBox.DeviceID())
 	// to ensure backwards compatibility,
 	// if there's an error, we won't return an error, but we will set the error field
 	if err != nil {
@@ -641,18 +644,18 @@ func rpcGetSelfSignatureStatus() (*SelfSignatureStatus, error) {
 
 func getSelfSignatureStatus() *SelfSignatureStatus {
 	status := &SelfSignatureStatus{}
-	publicKey := getOTAPublicKey()
+	publicKey := otaClient.GetOTAPublicKey()
 
 	appBinPath := "/userdata/picokvm/bin/kvm_app"
 	appSigPath := appBinPath + ".sig"
 
-	status.AppSignatureAbsent = isSigFileAbsent(appSigPath)
+	status.AppSignatureAbsent = ota.IsSigFileAbsent(appSigPath)
 
 	if !status.AppSignatureAbsent {
 		if publicKey == nil {
 			status.AppNoPublicKey = true
 		} else {
-			status.AppSignatureInvalid = !verifyLocalFileSignature(appBinPath, appSigPath, publicKey)
+			status.AppSignatureInvalid = !ota.VerifyLocalFileSignature(appBinPath, appSigPath, publicKey)
 		}
 	}
 
@@ -664,11 +667,11 @@ func rpcTryUpdate() error {
 	// channels stay open because they ship packages signed by the project; a
 	// custom URL or an uploaded package is arbitrary code, so it needs the same
 	// human check as opening a shell.
-	if !devModeEnabled() && !updateSourceIsOfficial(updateSource) {
+	if !devModeEnabled() && !updateSourceIsOfficial(otaClient.Source()) {
 		return errors.New("developer mode is required to install updates from this source")
 	}
 	go func() {
-		err := TryUpdate(context.Background(), GetDeviceID())
+		err := TryUpdate(context.Background(), hwBox.DeviceID())
 		if err != nil {
 			logger.Warn().Err(err).Msg("failed to try update")
 		}
@@ -685,11 +688,11 @@ func rpcUpdateSignatures() (*SignatureUpdateResult, error) {
 }
 
 func rpcGetCustomUpdateBaseURL() (string, error) {
-	return customUpdateBaseURL, nil
+	return otaClient.CustomBaseURL(), nil
 }
 
 func rpcSetCustomUpdateBaseURL(baseURL string) error {
-	customUpdateBaseURL = baseURL
+	otaClient.SetCustomBaseURL(baseURL)
 	return nil
 }
 
@@ -936,13 +939,9 @@ type SSHKeyState struct {
 }
 
 func rpcGetDevModeState() (DevModeState, error) {
-	devModeEnabled := false
-	if _, err := os.Stat(devModeFile); err != nil {
-		if !os.IsNotExist(err) {
-			return DevModeState{}, fmt.Errorf("error checking dev mode file: %w", err)
-		}
-	} else {
-		devModeEnabled = true
+	devModeOn, err := devModeState()
+	if err != nil {
+		return DevModeState{}, fmt.Errorf("error checking dev mode file: %w", err)
 	}
 
 	configLock.Lock()
@@ -951,7 +950,7 @@ func rpcGetDevModeState() (DevModeState, error) {
 	configLock.Unlock()
 
 	return DevModeState{
-		Enabled:        devModeEnabled,
+		Enabled:        devModeOn,
 		RequiresUnlock: requiresUnlock,
 		TotpEnabled:    totpEnabled,
 	}, nil
@@ -976,11 +975,11 @@ func rpcSetDevModeState(enabled bool, unlockToken, authSession string) error {
 	// Enabling is the dangerous direction: without password protection there is
 	// no credential to ask for, so the switch stays as open as the rest of the
 	// local API. Disabling only takes capability away and needs no ticket.
-	if enabled && config.LocalAuthMode == "password" && !devUnlockTicketValid(unlockToken, authSession) {
+	if enabled && config.LocalAuthMode == "password" && !authn.DevUnlockTicketValid(unlockToken, authSession) {
 		return errDeveloperModeLocked
 	}
 
-	if err := writeDevModeState(enabled); err != nil {
+	if err := setDevModeState(enabled); err != nil {
 		return fmt.Errorf("error setting dev mode: %w", err)
 	}
 	return nil
@@ -1513,14 +1512,14 @@ type SerialSettings struct {
 
 func rpcGetSerialSettings() (SerialSettings, error) {
 	settings := SerialSettings{
-		BaudRate:  strconv.Itoa(serialPortMode.BaudRate),
-		DataBits:  strconv.Itoa(serialPortMode.DataBits),
+		BaudRate:  strconv.Itoa(serialPort.Mode().BaudRate),
+		DataBits:  strconv.Itoa(serialPort.Mode().DataBits),
 		StopBits:  "1",
 		Parity:    "none",
-		Connected: getSerialPort() != nil,
+		Connected: serialPort.Device() != nil,
 	}
 
-	switch serialPortMode.StopBits {
+	switch serialPort.Mode().StopBits {
 	case serial.OneStopBit:
 		settings.StopBits = "1"
 	case serial.OnePointFiveStopBits:
@@ -1529,7 +1528,7 @@ func rpcGetSerialSettings() (SerialSettings, error) {
 		settings.StopBits = "2"
 	}
 
-	switch serialPortMode.Parity {
+	switch serialPort.Mode().Parity {
 	case serial.NoParity:
 		settings.Parity = "none"
 	case serial.OddParity:
@@ -1545,20 +1544,14 @@ func rpcGetSerialSettings() (SerialSettings, error) {
 	return settings, nil
 }
 
-var serialPortMode = defaultMode
-
-// serialPortEnabled is the persisted user intent. When true the port is opened
-// on boot and stays open across page reloads until the user disconnects it.
-var serialPortEnabled bool
-
-// loadSerialSettingsFromConfig loads serial port settings from config into serialPortMode.
+// loadSerialSettingsFromConfig loads serial port settings from config into serialPort.Mode().
 // Called during LoadConfig to restore persisted settings.
 func loadSerialSettingsFromConfig() {
 	if config == nil {
 		return
 	}
 
-	serialPortEnabled = config.SerialPortEnabled
+	serialPort.SetConnected(config.SerialPortEnabled)
 
 	// Only apply if config has serial settings saved (non-zero baud rate)
 	if config.SerialBaudRate == 0 {
@@ -1596,12 +1589,12 @@ func loadSerialSettingsFromConfig() {
 		parity = serial.NoParity
 	}
 
-	serialPortMode = &serial.Mode{
+	serialPort.SetMode(&serial.Mode{
 		BaudRate: baudRate,
 		DataBits: dataBits,
 		StopBits: stopBits,
 		Parity:   parity,
-	}
+	})
 
 	logger.Info().
 		Int("baud_rate", baudRate).
@@ -1618,7 +1611,7 @@ func saveSerialSettingsToConfig() error {
 	}
 
 	var stopBits string
-	switch serialPortMode.StopBits {
+	switch serialPort.Mode().StopBits {
 	case serial.OnePointFiveStopBits:
 		stopBits = "1.5"
 	case serial.TwoStopBits:
@@ -1628,7 +1621,7 @@ func saveSerialSettingsToConfig() error {
 	}
 
 	var parity string
-	switch serialPortMode.Parity {
+	switch serialPort.Mode().Parity {
 	case serial.OddParity:
 		parity = "odd"
 	case serial.EvenParity:
@@ -1641,19 +1634,19 @@ func saveSerialSettingsToConfig() error {
 		parity = "none"
 	}
 
-	config.SerialBaudRate = serialPortMode.BaudRate
-	config.SerialDataBits = serialPortMode.DataBits
+	config.SerialBaudRate = serialPort.Mode().BaudRate
+	config.SerialDataBits = serialPort.Mode().DataBits
 	config.SerialStopBits = stopBits
 	config.SerialParity = parity
-	config.SerialPortEnabled = serialPortEnabled
+	config.SerialPortEnabled = serialPort.Connected()
 
 	if err := SaveConfig(); err != nil {
 		return fmt.Errorf("failed to save serial settings: %w", err)
 	}
 
 	logger.Info().
-		Int("baud_rate", serialPortMode.BaudRate).
-		Int("data_bits", serialPortMode.DataBits).
+		Int("baud_rate", serialPort.Mode().BaudRate).
+		Int("data_bits", serialPort.Mode().DataBits).
 		Str("stop_bits", stopBits).
 		Str("parity", parity).
 		Msg("serial settings saved to config")
@@ -1710,19 +1703,19 @@ func rpcSetSerialSettings(settings SerialSettings) error {
 		return fmt.Errorf("invalid parity: %s", settings.Parity)
 	}
 
-	serialPortMode = &serial.Mode{
+	serialPort.SetMode(&serial.Mode{
 		BaudRate: baudRate,
 		DataBits: dataBits,
 		StopBits: stopBits,
 		Parity:   parity,
-	}
+	})
 
 	logger.Info().
 		Int("baud_rate", baudRate).
 		Int("data_bits", dataBits).
 		Interface("stop_bits", stopBits).
 		Interface("parity", parity).
-		Msg("serialPortMode updated")
+		Msg("serialPort.Mode() updated")
 
 	// Persist settings to config file
 	if err := saveSerialSettingsToConfig(); err != nil {
@@ -1730,8 +1723,8 @@ func rpcSetSerialSettings(settings SerialSettings) error {
 		// Continue anyway - settings are still applied in memory
 	}
 
-	if p := getSerialPort(); p != nil {
-		if err := p.SetMode(serialPortMode); err != nil {
+	if p := serialPort.Device(); p != nil {
+		if err := p.SetMode(serialPort.Mode()); err != nil {
 			logger.Error().Err(err).Msg("failed to set port mode")
 		} else {
 			logger.Info().Msg("port mode updated successfully")
@@ -1746,19 +1739,19 @@ func rpcSetSerialSettings(settings SerialSettings) error {
 // rpcConnectSerial opens the serial port with current settings
 func rpcConnectSerial() error {
 	logger.Info().
-		Int("baud_rate", serialPortMode.BaudRate).
-		Int("data_bits", serialPortMode.DataBits).
+		Int("baud_rate", serialPort.Mode().BaudRate).
+		Int("data_bits", serialPort.Mode().DataBits).
 		Msg("rpcConnectSerial called")
 
 	// Only open when closed: a forced reopen would discard the bytes the kernel
 	// has already buffered.
-	if err := ensureSerialPortOpen(); err != nil {
+	if err := serialPort.EnsureOpen(); err != nil {
 		logger.Error().Err(err).Msg("failed to connect serial port")
 		return fmt.Errorf("failed to connect serial port: %w", err)
 	}
 
 	// Persist the intent so page reloads and reboots keep the port open.
-	serialPortEnabled = true
+	serialPort.SetConnected(true)
 	if err := saveSerialSettingsToConfig(); err != nil {
 		logger.Warn().Err(err).Msg("failed to persist serial port enabled state")
 	}
@@ -1771,15 +1764,15 @@ func rpcConnectSerial() error {
 func rpcDisconnectSerial() error {
 	logger.Info().Msg("rpcDisconnectSerial called")
 
-	if getSerialPort() != nil {
-		closeSerialPort()
+	if serialPort.Device() != nil {
+		serialPort.Close()
 		logger.Info().Msg("serial port disconnected")
 	} else {
 		logger.Warn().Msg("serial port was already disconnected")
 	}
 
 	// Clear the intent so the port is not reopened after a reload or a reboot.
-	serialPortEnabled = false
+	serialPort.SetConnected(false)
 	if err := saveSerialSettingsToConfig(); err != nil {
 		logger.Warn().Err(err).Msg("failed to persist serial port enabled state")
 	}
@@ -1945,10 +1938,10 @@ func rpcSetKeyboardFormFactor(formFactor string) error {
 
 // keyboardClearStateKeys is the all-released key buffer used to blank the
 // keyboard state.
-var keyboardClearStateKeys = make([]byte, hidrpc.HidKeyBufferSize)
+var keyboardClearStateKeys = make([]byte, usbgadget.HIDRPCKeyBufferSize)
 
 // isClearKeyStep reports whether a macro step releases every key.
-func isClearKeyStep(step hidrpc.KeyboardMacroStep) bool {
+func isClearKeyStep(step usbgadget.HIDRPCKeyboardMacroStep) bool {
 	return step.Modifier == 0 && bytes.Equal(step.Keys, keyboardClearStateKeys)
 }
 
@@ -1964,7 +1957,7 @@ const keyboardMacroOwner = "web:keyboard-macro"
 // its keys down for Delay milliseconds. Cancellation is honoured between and
 // during steps and always leaves the keyboard released, so a cancelled macro
 // cannot strand a modifier on the remote host.
-func rpcDoExecuteKeyboardMacro(ctx context.Context, macro []hidrpc.KeyboardMacroStep) error {
+func rpcDoExecuteKeyboardMacro(ctx context.Context, macro []usbgadget.HIDRPCKeyboardMacroStep) error {
 	jsonRpcLogger.Debug().Interface("steps", len(macro)).Msg("executing keyboard macro")
 	// Runs while the macro owns the input lease and the execution mutex.
 	defer func() {
@@ -2026,7 +2019,7 @@ func rpcDoExecuteKeyboardMacro(ctx context.Context, macro []hidrpc.KeyboardMacro
 
 // rpcExecuteKeyboardMacro runs a macro received over HID RPC. The client is told
 // when the macro starts and finishes so it can block concurrent typing.
-func rpcExecuteKeyboardMacro(session *Session, task *hidMacroTask, report hidrpc.KeyboardMacroReport) error {
+func rpcExecuteKeyboardMacro(session *Session, task *hidMacroTask, report usbgadget.HIDRPCKeyboardMacroReport) error {
 	if err := task.ctx.Err(); err != nil {
 		return err
 	}
@@ -2050,7 +2043,7 @@ func rpcExecuteKeyboardMacro(session *Session, task *hidMacroTask, report hidrpc
 	if err := task.ctx.Err(); err != nil {
 		return err
 	}
-	state := hidrpc.KeyboardMacroState{
+	state := usbgadget.HIDRPCKeyboardMacroState{
 		State:   true,
 		IsPaste: report.IsPaste,
 	}
@@ -2067,7 +2060,7 @@ func rpcExecuteKeyboardMacro(session *Session, task *hidMacroTask, report hidrpc
 	return rpcDoExecuteKeyboardMacro(task.ctx, report.Steps)
 }
 
-func getKeyboardMacros() (interface{}, error) {
+func rpcGetKeyboardMacros() (interface{}, error) {
 	macros := make([]KeyboardMacro, len(config.KeyboardMacros))
 	copy(macros, config.KeyboardMacros)
 
@@ -2078,7 +2071,7 @@ type KeyboardMacrosParams struct {
 	Macros []interface{} `json:"macros"`
 }
 
-func setKeyboardMacros(params KeyboardMacrosParams) (interface{}, error) {
+func rpcSetKeyboardMacros(params KeyboardMacrosParams) (interface{}, error) {
 	if params.Macros == nil {
 		return nil, fmt.Errorf("missing or invalid macros parameter")
 	}
@@ -2223,43 +2216,35 @@ func rpcGetIOSettings() (IOSettings, error) {
 
 func rpcSetIOSettings(settings IOSettings) error {
 	LoadConfig()
-	ioControlMu.Lock()
-	defer ioControlMu.Unlock()
-	// IO0: GPIO58 IO1: GPIO59
-	_ = setGPIOValue(58, settings.IO0Status)
-	_ = setGPIOValue(59, settings.IO1Status)
+	return hwBox.SetIOStates(settings.IO0Status, settings.IO1Status, func() error {
+		configLock.Lock()
+		defer configLock.Unlock()
 
-	config.IO0Status = settings.IO0Status
-	config.IO1Status = settings.IO1Status
-	if err := SaveConfig(); err != nil {
-		return fmt.Errorf("failed to save config: %w", err)
-	}
-
-	return nil
+		config.IO0Status = settings.IO0Status
+		config.IO1Status = settings.IO1Status
+		if err := saveConfigLocked(); err != nil {
+			return fmt.Errorf("failed to save config: %w", err)
+		}
+		return nil
+	})
 }
 
 func rpcSetIOStatus(ioName string, status bool) error {
-	var pin int
+	var line int
 	if ioName == "power" {
-		pin = 58
+		line = hw.IOPower
 	} else if ioName == "reset" {
-		pin = 59
+		line = hw.IOReset
 	} else {
 		return fmt.Errorf("unknown IO name: %s", ioName)
 	}
 
-	ioControlMu.Lock()
-	defer ioControlMu.Unlock()
-
-	if err := setGPIOValue(pin, status); err != nil {
-		return fmt.Errorf("failed to set GPIO value: %v", err)
-	}
-	return nil
+	return hwBox.SetIOOutput(line, status)
 }
 
 func rpcTriggerPower() error {
 	go func() {
-		if err := pulseGPIO(58, 2*time.Second); err != nil {
+		if err := hwBox.PulseIO(hw.IOPower, 2*time.Second); err != nil {
 			logger.Error().Err(err).Msg("Failed to trigger power pulse")
 		}
 	}()
@@ -2268,7 +2253,7 @@ func rpcTriggerPower() error {
 
 func rpcTriggerReset() error {
 	go func() {
-		if err := pulseGPIO(59, 2*time.Second); err != nil {
+		if err := hwBox.PulseIO(hw.IOReset, 2*time.Second); err != nil {
 			logger.Error().Err(err).Msg("Failed to trigger reset pulse")
 		}
 	}()
@@ -2276,22 +2261,19 @@ func rpcTriggerReset() error {
 }
 
 func rpcResetIOInput() error {
-	if err := resetIOInput(); err != nil {
-		return err
-	}
-	return nil
+	return hwBox.ResetIOInput()
 }
 
 func rpcGetIOInputStatus() (map[string]bool, error) {
 	// IO2: GPIO0 - Power LED
 	// IO3: GPIO1 - HDD LED
-	powerLed, err := getGPIOValue(0)
+	powerLed, err := hwBox.ReadIOInput(hw.IOLedPower)
 	if err != nil {
 		logger.Error().Err(err).Msg("Failed to read Power LED status")
 		// Don't return error, just default to false
 	}
 
-	hddLed, err := getGPIOValue(1)
+	hddLed, err := hwBox.ReadIOInput(hw.IOLedHDD)
 	if err != nil {
 		logger.Error().Err(err).Msg("Failed to read HDD LED status")
 		// Don't return error, just default to false
@@ -2324,7 +2306,7 @@ func rpcSetAudioMode(mode string) error {
 }
 
 func rpcSetLedGreenMode(mode string) error {
-	err := setLedMode(ledGreenPath, mode)
+	err := hwBox.SetLED(hw.LEDGreen, mode)
 	if err != nil {
 		return err
 	}
@@ -2337,7 +2319,7 @@ func rpcSetLedGreenMode(mode string) error {
 }
 
 func rpcSetLedYellowMode(mode string) error {
-	err := setLedMode(ledYellowPath, mode)
+	err := hwBox.SetLED(hw.LEDYellow, mode)
 	if err != nil {
 		return err
 	}
@@ -2382,9 +2364,9 @@ func rpcSetAutoMountImage(filename string, source string) error {
 	return nil
 }
 
-func rpcGetFirewallConfig() (FirewallConfig, error) {
+func rpcGetFirewallConfig() (firewall.FirewallConfig, error) {
 	LoadConfig()
-	if systemCfg, err := ReadFirewallConfigFromSystem(); err == nil && systemCfg != nil {
+	if systemCfg, err := firewall.ReadFirewallConfigFromSystem(); err == nil && systemCfg != nil {
 		return *systemCfg, nil
 	}
 	if config.Firewall == nil {
@@ -2393,11 +2375,11 @@ func rpcGetFirewallConfig() (FirewallConfig, error) {
 	return *config.Firewall, nil
 }
 
-func rpcSetFirewallConfig(firewallCfg FirewallConfig) error {
+func rpcSetFirewallConfig(firewallCfg firewall.FirewallConfig) error {
 	LoadConfig()
 	managedCfg := firewallCfg
 	managedCfg.PortForwards = filterManagedPortForwards(firewallCfg.PortForwards)
-	if err := ApplyFirewallConfig(&managedCfg); err != nil {
+	if err := firewall.ApplyFirewallConfig(&managedCfg); err != nil {
 		return err
 	}
 	config.Firewall = &managedCfg
@@ -2407,8 +2389,8 @@ func rpcSetFirewallConfig(firewallCfg FirewallConfig) error {
 	return nil
 }
 
-func filterManagedPortForwards(in []FirewallPortRule) []FirewallPortRule {
-	out := make([]FirewallPortRule, 0, len(in))
+func filterManagedPortForwards(in []firewall.FirewallPortRule) []firewall.FirewallPortRule {
+	out := make([]firewall.FirewallPortRule, 0, len(in))
 	for _, r := range in {
 		if r.Managed != nil && !*r.Managed {
 			continue
@@ -2635,6 +2617,46 @@ func captureScreenshot(format string) ([]byte, error) {
 	return nil, lastErr
 }
 
+// VPN tool management. The vpntool package only knows about installs and
+// versions; these wrappers give the methods the rpc prefix every other entry in
+// rpcHandlers uses.
+func rpcGetVpnToolSystemInfo() (vpntool.VpnToolSystemInfo, error) {
+	return vpntool.SystemInfo()
+}
+
+func rpcGetVpnToolStatus(tool string) (vpntool.VpnToolStatus, error) {
+	return vpntool.Status(tool)
+}
+
+func rpcListVpnToolReleases(tool string) ([]vpntool.VpnToolRelease, error) {
+	return vpntool.ListReleases(tool)
+}
+
+func rpcInstallVpnTool(tool, version, assetName, downloadURL string) error {
+	return vpntool.Install(tool, version, assetName, downloadURL)
+}
+
+func rpcStartVpnToolInstall(tool, version, assetName, downloadURL string) error {
+	return vpntool.StartInstall(tool, version, assetName, downloadURL)
+}
+
+func rpcGetVpnToolInstallTask(tool string) (vpntool.VpnToolInstallTask, error) {
+	return vpntool.InstallTask(tool)
+}
+
+func rpcUseVpnToolVersion(tool, version string) error {
+	return vpntool.UseVersion(tool, version)
+}
+
+func rpcUninstallVpnToolVersion(tool, version string) error {
+	return vpntool.UninstallVersion(tool, version)
+}
+
+// rpcGetSystemStats reports the current monitor sample of the board.
+func rpcGetSystemStats() (hw.SystemStats, error) {
+	return hwBox.Stats()
+}
+
 var rpcHandlers = map[string]RPCHandler{
 	"ping":                     {Func: rpcPing},
 	"reboot":                   {Func: rpcReboot, Params: []string{"force"}},
@@ -2756,8 +2778,8 @@ var rpcHandlers = map[string]RPCHandler{
 	"setKeyboardLayout":        {Func: rpcSetKeyboardLayout, Params: []string{"layout"}},
 	"getKeyboardFormFactor":    {Func: rpcGetKeyboardFormFactor},
 	"setKeyboardFormFactor":    {Func: rpcSetKeyboardFormFactor, Params: []string{"formFactor"}},
-	"getKeyboardMacros":        {Func: getKeyboardMacros},
-	"setKeyboardMacros":        {Func: setKeyboardMacros, Params: []string{"params"}},
+	"getKeyboardMacros":        {Func: rpcGetKeyboardMacros},
+	"setKeyboardMacros":        {Func: rpcSetKeyboardMacros, Params: []string{"params"}},
 	"getLocalLoopbackOnly":     {Func: rpcGetLocalLoopbackOnly},
 	"setLocalLoopbackOnly":     {Func: rpcSetLocalLoopbackOnly, Params: []string{"enabled"}},
 	"getIOSettings":            {Func: rpcGetIOSettings},

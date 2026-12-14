@@ -45,7 +45,7 @@ func appendAudit(entry auditEntry) {
 
 	line, err := json.Marshal(entry)
 	if err != nil {
-		log().Warn().Err(err).Msg("failed to encode audit entry")
+		logger.Warn().Err(err).Msg("failed to encode audit entry")
 		return
 	}
 	line = append(line, '\n')
@@ -64,19 +64,19 @@ func appendAudit(entry auditEntry) {
 	}
 
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		log().Warn().Err(err).Str("path", path).Msg("failed to create audit directory")
+		logger.Warn().Err(err).Str("path", path).Msg("failed to create audit directory")
 		return
 	}
 
 	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o640)
 	if err != nil {
-		log().Warn().Err(err).Str("path", path).Msg("failed to open audit file")
+		logger.Warn().Err(err).Str("path", path).Msg("failed to open audit file")
 		return
 	}
 	defer func() { _ = file.Close() }()
 
 	if _, err := file.Write(line); err != nil {
-		log().Warn().Err(err).Str("path", path).Msg("failed to write audit entry")
+		logger.Warn().Err(err).Str("path", path).Msg("failed to write audit entry")
 	}
 }
 

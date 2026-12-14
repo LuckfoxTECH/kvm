@@ -86,13 +86,13 @@ func AcquireInput(owner string, hold time.Duration) (func(), error) {
 	if tookOver {
 		// the previous holder died or was cut off, so it never got to release its
 		// keys. Release everything before the new writer touches the keyboard.
-		log().Warn().
+		logger.Warn().
 			Str("previousOwner", tookOverFrom).
 			Str("owner", owner).
 			Msg("input lease expired, taking over and releasing held keys")
 		if deps.Input != nil {
 			if err := deps.Input.ReleaseKeys(); err != nil {
-				log().Warn().Err(err).Msg("failed to release keys after taking over the input lease")
+				logger.Warn().Err(err).Msg("failed to release keys after taking over the input lease")
 			}
 		}
 	}

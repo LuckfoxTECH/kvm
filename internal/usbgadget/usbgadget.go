@@ -7,7 +7,7 @@ import (
 	"os"
 	"path"
 	"sync"
-	"time"
+	"sync/atomic"
 
 	"kvm/internal/logging"
 
@@ -98,7 +98,9 @@ type UsbGadget struct {
 
 	absMouseAccumulatedWheelY float64
 
-	lastUserInput time.Time
+	// lastUserInput is the time of the last HID report the gadget sent. It is
+	// written from every report goroutine and read by the jiggler.
+	lastUserInput atomic.Int64 // unix nanoseconds
 
 	tx     *UsbGadgetTransaction
 	txLock sync.Mutex
@@ -162,7 +164,6 @@ func newUsbGadget(name string, configMap map[string]gadgetConfigItem, enabledDev
 		keyboardStateCancel: keyboardCancel,
 		keyboardState:       KeyboardState{},
 		enabledDevices:      *enabledDevices,
-		lastUserInput:       time.Now(),
 		log:                 logger,
 
 		strictMode: config.strictMode,
