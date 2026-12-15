@@ -25,6 +25,12 @@ type ServerOptions struct {
 	// Listen is the address the listener binds, e.g. ":443".
 	Listen string
 
+	// ListenFunc, when set, overrides Listen and is consulted every time the
+	// listener is brought up. The daemon uses it to resolve the bind address
+	// from its configuration, which is only loaded after the manager that
+	// owns this server has been constructed (port of upstream #1090).
+	ListenFunc func() string
+
 	// GetCertificate picks the certificate for one handshake. Returning a nil
 	// certificate with a nil error means TLS is disabled in the current config and
 	// the handshake is expected to fail.
@@ -120,8 +126,13 @@ func (s *Server) serve(run *serverRun) {
 		s.mu.Unlock()
 	}()
 
+	listen := s.opts.Listen
+	if s.opts.ListenFunc != nil {
+		listen = s.opts.ListenFunc()
+	}
+
 	server := &http.Server{
-		Addr:    s.opts.Listen,
+		Addr:    listen,
 		Handler: s.handler(),
 		TLSConfig: &tls.Config{
 			MaxVersion:       tls.VersionTLS13,
@@ -129,7 +140,7 @@ func (s *Server) serve(run *serverRun) {
 			GetCertificate:   s.opts.GetCertificate,
 		},
 	}
-	s.logger().Info().Str("listen", s.opts.Listen).Msg("Starting websecure server")
+	s.logger().Info().Str("listen", listen).Msg("Starting websecure server")
 
 	go func() {
 		select {

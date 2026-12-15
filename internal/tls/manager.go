@@ -75,6 +75,11 @@ type ManagerOptions struct {
 	Listen         string
 	CustomCertName string
 
+	// ListenFunc, when set, overrides Listen every time the listener is
+	// brought up, so the bind address can be resolved from configuration
+	// that is loaded after this manager is constructed. Optional.
+	ListenFunc func() string
+
 	// Self signed certificate fields. Optional.
 	Domain             string
 	Organization       string
@@ -127,6 +132,7 @@ func NewManager(opts *ManagerOptions) *Manager {
 
 	m.server = NewServer(ServerOptions{
 		Listen:         m.opts.Listen,
+		ListenFunc:     m.opts.ListenFunc,
 		GetCertificate: m.Certificate,
 		Logger:         m.logr,
 	})

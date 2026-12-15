@@ -95,9 +95,7 @@ func handleDevTerminalWS(c *gin.Context) {
 		Str("source", c.ClientIP()).
 		Logger()
 
-	wsCon, err := websocket.Accept(c.Writer, c.Request, &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
-	})
+	wsCon, err := websocket.Accept(c.Writer, c.Request, &websocket.AcceptOptions{})
 	if err != nil {
 		c.Status(500)
 		return
@@ -212,9 +210,8 @@ func handleSerialWS(c *gin.Context) {
 		Str("source", c.ClientIP()).
 		Logger()
 
-	wsCon, err := websocket.Accept(c.Writer, c.Request, &websocket.AcceptOptions{
-		InsecureSkipVerify: true,
-	})
+	// Origin check left enabled (port of upstream #1886).
+	wsCon, err := websocket.Accept(c.Writer, c.Request, &websocket.AcceptOptions{})
 	if err != nil {
 		c.Status(500)
 		return

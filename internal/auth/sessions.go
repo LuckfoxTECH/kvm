@@ -181,25 +181,39 @@ func (a *Authenticator) DropAllLocalSessions() {
 	a.localSessionsMu.Unlock()
 }
 
-// setAuthCookie stores a session token in the browser. The cookie is httpOnly,
-// Secure whenever the request came in over TLS, and SameSite=Lax so a page on
-// another site cannot drive the device with the ambient cookie.
+// CookieName returns the session cookie name for a request. Over TLS the
+// __Secure- prefix is used so a browser will not let a plain HTTP response
+// replace a Secure cookie; over plain HTTP browsers refuse that prefix, so
+// the bare name applies. Port of upstream #1886.
+func CookieName(r *http.Request) string {
+	if r != nil && r.TLS != nil {
+		return "__Secure-authToken"
+	}
+	return "authToken"
+}
 
+// SetAuthCookie stores a session token in the browser. The cookie is httpOnly,
+// Secure whenever the request came in over TLS, and SameSite=Strict so neither
+// cross-site fetches nor linked navigations carry the ambient cookie.
+// Port of upstream #1886.
 func SetAuthCookie(c *gin.Context, token string) {
-	c.SetSameSite(http.SameSiteLaxMode)
-	c.SetCookie("authToken", token, 0, "/", "", c.Request.TLS != nil, true)
+	c.SetSameSite(http.SameSiteStrictMode)
+	c.SetCookie(CookieName(c.Request), token, 0, "/", "", c.Request.TLS != nil, true)
 }
 
-// clearAuthCookie removes the session cookie from the browser.
-
+// ClearAuthCookie removes the session cookie from the browser.
 func ClearAuthCookie(c *gin.Context) {
-	c.SetSameSite(http.SameSiteLaxMode)
-	c.SetCookie("authToken", "", -1, "/", "", c.Request.TLS != nil, true)
+	c.SetSameSite(http.SameSiteStrictMode)
+	c.SetCookie(CookieName(c.Request), "", -1, "/", "", c.Request.TLS != nil, true)
 }
 
-// cookieValue returns a cookie value, or "" when the cookie is absent.
-
+// CookieValue returns a cookie value, or "" when the cookie is absent. The
+// name is resolved TLS-aware, so callers may pass the bare name and still
+// find the __Secure- variant over TLS.
 func CookieValue(c *gin.Context, name string) string {
+	if value, err := c.Cookie(CookieName(c.Request)); err == nil {
+		return value
+	}
 	value, err := c.Cookie(name)
 	if err != nil {
 		return ""

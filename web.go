@@ -8,11 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"kvm/internal/auth"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/pprof"
 	"net/netip"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -21,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"kvm/internal/auth"
 	"kvm/internal/logging"
 	"kvm/internal/mcp"
 	kvmtls "kvm/internal/tls"
@@ -158,12 +160,22 @@ func setupRouter() *gin.Engine {
 	_ = r.SetTrustedProxies(nil)
 
 	r.Use(uploadLimit.Handler(maxRequestBodyBytes))
+	// Port of upstream #1886: reject cross-origin state-changing requests.
+	r.Use(sameOriginMiddleware())
 	r.Use(gin_logger.SetLogger(
 		gin_logger.WithLogger(func(*gin.Context, zerolog.Logger) zerolog.Logger {
 			return *ginLogger
 		}),
 	))
 	staticFS, _ := fs.Sub(staticFiles, "static")
+
+	// Security headers middleware
+	r.Use(func(c *gin.Context) {
+		c.Header("X-Frame-Options", "DENY")
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Header("X-XSS-Protection", "1; mode=block")
+		c.Next()
+	})
 
 	// Add a custom middleware to set cache headers for images
 	// This is crucial for optimizing the initial welcome screen load time
@@ -186,11 +198,11 @@ func setupRouter() *gin.Engine {
 	})
 
 	r.StaticFS("/static", http.FS(staticFS))
-	r.POST("/auth/login-local", handleLogin)
+	r.POST("/auth/login-local", jsonBodyMiddleware(), handleLogin)
 	// Second step of a two-factor login. Public on purpose: it replaces the
 	// password step, which is public too, and it only accepts a challenge that
 	// the password step already handed out.
-	r.POST("/auth/login-local/totp", handleTotpLogin)
+	r.POST("/auth/login-local/totp", jsonBodyMiddleware(), handleTotpLogin)
 
 	// MCP management: enable/disable the MCP server and rotate its API key
 	mcp.RegisterManagementRoutes(r, protectedMiddleware())
@@ -206,7 +218,7 @@ func setupRouter() *gin.Engine {
 	//r.GET("/device/ui-config.js", handleDeviceUIConfig)
 
 	// We use this to setup the device in the welcome page
-	r.POST("/device/setup", handleSetup)
+	r.POST("/device/setup", jsonBodyMiddleware(), handleSetup)
 
 	// Debug endpoints (pprof + Prometheus metrics) are registered here but gated per
 	// request by devModeOnlyMiddleware: they answer 404 unless developer mode is on.
@@ -266,17 +278,17 @@ func setupRouter() *gin.Engine {
 		// protectedMiddleware, so they are only reachable from a logged-in session
 		// (and, for the frontend flow, still ask for the password again).
 		protected.GET("/auth/totp", handleTotpStatus)
-		protected.POST("/auth/totp/setup", handleTotpSetup)
-		protected.POST("/auth/totp/activate", handleTotpActivate)
-		protected.DELETE("/auth/totp", handleTotpDisable)
+		protected.POST("/auth/totp/setup", jsonBodyMiddleware(), handleTotpSetup)
+		protected.POST("/auth/totp/activate", jsonBodyMiddleware(), handleTotpActivate)
+		protected.DELETE("/auth/totp", jsonBodyMiddleware(), handleTotpDisable)
 
 		// Developer mode unlock: verifies the password and, when enrolled, the
 		// second factor before handing out a short lived ticket.
-		protected.POST("/auth/dev/unlock", authn.HandleDevUnlock)
+		protected.POST("/auth/dev/unlock", jsonBodyMiddleware(), authn.HandleDevUnlock)
 
-		protected.POST("/auth/password-local", handleCreatePassword)
-		protected.PUT("/auth/password-local", handleUpdatePassword)
-		protected.DELETE("/auth/local-password", handleDeletePassword)
+		protected.POST("/auth/password-local", jsonBodyMiddleware(), handleCreatePassword)
+		protected.PUT("/auth/password-local", jsonBodyMiddleware(), handleUpdatePassword)
+		protected.DELETE("/auth/local-password", jsonBodyMiddleware(), handleDeletePassword)
 		protected.POST("/storage/upload", handleUploadHttp)
 		// Both package install paths are behind the developer mode gate: each one
 		// ends with a package written to the system partitions.
@@ -331,7 +343,7 @@ func handleWebRTCSession(c *gin.Context) {
 	var req WebRTCSessionRequest
 
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
 		return
 	}
 
@@ -365,6 +377,10 @@ var (
 
 // WebsocketPingInterval is the interval at which the websocket client sends ping messages
 const WebsocketPingInterval = 15 * time.Second
+
+// Password bounds (ported from upstream #1185/#1290): 72 is bcrypt's input limit.
+const MinPasswordLength = 8
+const MaxPasswordLength = 72
 
 var (
 	metricConnectionLastPingTimestamp = promauto.NewGaugeVec(
@@ -463,9 +479,10 @@ func handleLocalWebRTCSignal(c *gin.Context) {
 
 	scopedLogger.Info().Msg("new websocket connection established")
 
-	// Create WebSocket options with InsecureSkipVerify to bypass origin check
+	// Origin check left enabled (upstream #1886): the library accepts a
+	// handshake without an Origin header or one whose Origin host equals
+	// Host, and refuses everything else.
 	wsOptions := &websocket.AcceptOptions{
-		InsecureSkipVerify: true, // Allow connections from any origin
 		OnPingReceived: func(ctx context.Context, payload []byte) bool {
 			scopedLogger.Debug().Bytes("payload", payload).Msg("ping frame received")
 
@@ -478,7 +495,8 @@ func handleLocalWebRTCSignal(c *gin.Context) {
 
 	wsCon, err := websocket.Accept(c.Writer, c.Request, wsOptions)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		scopedLogger.Warn().Err(err).Msg("failed to accept websocket connection")
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to establish WebSocket connection"})
 		return
 	}
 
@@ -490,7 +508,8 @@ func handleLocalWebRTCSignal(c *gin.Context) {
 		"data": gin.H{"deviceVersion": builtAppVersion, "connectionID": connectionID},
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		scopedLogger.Warn().Err(err).Msg("failed to write device metadata")
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to send device metadata"})
 		return
 	}
 
@@ -503,8 +522,7 @@ func handleLocalWebRTCSignal(c *gin.Context) {
 	}
 	err = handleWebRTCSignalWsMessages(wsCon, source, connectionID, auth.CookieValue(c, "authToken"), externalIP, &scopedLogger)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
+		scopedLogger.Warn().Err(err).Msg("websocket session ended with error")
 	}
 }
 
@@ -705,7 +723,7 @@ func handleWebRTCSignalWsMessages(
 func handleLogin(c *gin.Context) {
 	var req LoginRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
 		return
 	}
 
@@ -1146,6 +1164,41 @@ func sendErrorJsonThenAbort(c *gin.Context, status int, message string) {
 	c.Abort()
 }
 
+// Port of upstream #1886: origin and content-type hardening for the JSON API.
+
+func sameOriginMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		switch c.Request.Method {
+		case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+			if !originMatchesHost(c.Request) {
+				sendErrorJsonThenAbort(c, http.StatusForbidden, "Requests from another origin are not accepted")
+				return
+			}
+		}
+		c.Next()
+	}
+}
+
+func originMatchesHost(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	return err == nil && u.Host != "" && strings.EqualFold(u.Host, r.Host)
+}
+
+func jsonBodyMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		mediaType, _, err := mime.ParseMediaType(c.GetHeader("Content-Type"))
+		if err != nil || mediaType != gin.MIMEJSON {
+			sendErrorJsonThenAbort(c, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
+			return
+		}
+		c.Next()
+	}
+}
+
 func basicAuthProtectedMiddleware(requireDeveloperMode bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if requireDeveloperMode {
@@ -1202,14 +1255,20 @@ func checkBasicAuth(c *gin.Context) bool {
 	return true
 }
 
+func getBindAddress(listenPort int) string {
+	// Determine the binding address based on the config
+	bindAddress := fmt.Sprintf(":%d", listenPort) // Default to all interfaces
+	if config.LocalLoopbackOnly {
+		bindAddress = fmt.Sprintf("localhost:%d", listenPort) // Loopback only (both IPv4 and IPv6)
+	}
+	return bindAddress
+}
+
 func RunWebServer() {
 	r := setupRouter()
 
 	// Determine the binding address based on the config
-	bindAddress := ":80" // Default to all interfaces
-	if config.LocalLoopbackOnly {
-		bindAddress = "localhost:80" // Loopback only (both IPv4 and IPv6)
-	}
+	bindAddress := getBindAddress(80) // default port
 
 	logger.Info().Str("bindAddress", bindAddress).Bool("loopbackOnly", config.LocalLoopbackOnly).Msg("Starting web server")
 	err := r.Run(bindAddress)
@@ -1254,6 +1313,11 @@ func handleCreatePassword(c *gin.Context) {
 	// We have a PUT endpoint for changing the password, use that instead
 	if config.LocalAuthMode != "noPassword" {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Password mode is not enabled"})
+		return
+	}
+
+	if len(req.Password) > MaxPasswordLength {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Password must be at most 72 characters"})
 		return
 	}
 
@@ -1318,6 +1382,11 @@ func handleUpdatePassword(c *gin.Context) {
 		authn.RecordFailure(c.ClientIP())
 		authn.RecordGlobalFailure()
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Incorrect old password"})
+		return
+	}
+
+	if len(req.NewPassword) > MaxPasswordLength {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Password must be at most 72 characters"})
 		return
 	}
 
@@ -1447,9 +1516,24 @@ func handleDeviceUIConfig(c *gin.Context) {
 }
 
 func handleSetup(c *gin.Context) {
+	// Port of upstream #1271: the setup endpoint is publicly reachable on
+	// unconfigured devices, so rate-limit failed attempts with the same
+	// per-IP limiter used for login.
+	ip := c.ClientIP()
+	if allowed, retryAfter := authn.CheckRateLimit(ip); !allowed {
+		secs := int(retryAfter.Seconds())
+		c.Header("Retry-After", fmt.Sprintf("%d", secs))
+		c.JSON(http.StatusTooManyRequests, gin.H{
+			"error":       "Too many failed attempts. Please try again later.",
+			"retry_after": secs,
+		})
+		return
+	}
+
 	var req SetupRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		authn.RecordFailure(ip)
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request body"})
 		return
 	}
 
@@ -1463,6 +1547,7 @@ func handleSetup(c *gin.Context) {
 	}
 
 	if req.LocalAuthMode != "password" && req.LocalAuthMode != "noPassword" {
+		authn.RecordFailure(ip)
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid localAuthMode"})
 		return
 	}
@@ -1470,7 +1555,20 @@ func handleSetup(c *gin.Context) {
 	var passwordHash string
 	if req.LocalAuthMode == "password" {
 		if req.Password == "" {
+			authn.RecordFailure(ip)
 			c.JSON(http.StatusBadRequest, gin.H{"error": "Password is required for password mode"})
+			return
+		}
+
+		// Port of upstream #1185/#1290 bounds (72 is bcrypt's input limit).
+		if len(req.Password) < MinPasswordLength {
+			authn.RecordFailure(ip)
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Password must be at least 8 characters"})
+			return
+		}
+		if len(req.Password) > MaxPasswordLength {
+			authn.RecordFailure(ip)
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Password must be at most 72 characters"})
 			return
 		}
 
@@ -1820,7 +1918,6 @@ func pendingUploadLimitInfo(uploadID string) (uploadlimit.PendingInfo, bool) {
 
 const (
 	tlsStorePath                     = "/userdata/picokvm/tls"
-	webSecureListen                  = ":443"
 	webSecureSelfSignedDefaultDomain = "kvm.local"
 	webSecureSelfSignedCAName        = "KVM Self-Signed CA"
 	webSecureSelfSignedOrganization  = "KVM"
@@ -1844,8 +1941,11 @@ var tlsManager = kvmtls.NewManager(&kvmtls.ManagerOptions{
 	// every browser, so the mode is refused until the clock has been synced.
 	ClockReady: func() bool { return !isTimeSyncNeeded() && timeSync.IsSyncSuccess() },
 
-	StorePath:          tlsStorePath,
-	Listen:             webSecureListen,
+	StorePath: tlsStorePath,
+	// Port of upstream #1090: bind loopback-only when the config says so.
+	// Resolved through ListenFunc because the config is loaded after this
+	// manager is constructed.
+	ListenFunc:         func() string { return getBindAddress(443) },
 	CustomCertName:     webSecureCustomCertificateName,
 	Domain:             webSecureSelfSignedDefaultDomain,
 	Organization:       webSecureSelfSignedOrganization,

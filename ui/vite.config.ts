@@ -56,21 +56,23 @@ export default defineConfig(({ mode, command }) => {
     server: {
       host: "0.0.0.0",
       https: useSSL,
+      // Keep the browser's Host header on proxied requests (upstream #1886) so
+      // the device sees the same host in Host and in Origin.
       proxy: KVM_PROXY_URL
         ? {
-            "/me": KVM_PROXY_URL,
-            "/device": KVM_PROXY_URL,
-            "/webrtc": KVM_PROXY_URL,
-            "/auth": KVM_PROXY_URL,
-            "/storage": KVM_PROXY_URL,
-            "/cloud": KVM_PROXY_URL,
-            "/developer": KVM_PROXY_URL,
+            "/me": { target: KVM_PROXY_URL, changeOrigin: false },
+            "/device": { target: KVM_PROXY_URL, changeOrigin: false },
+            "/webrtc": { target: KVM_PROXY_URL, changeOrigin: false },
+            "/auth": { target: KVM_PROXY_URL, changeOrigin: false },
+            "/storage": { target: KVM_PROXY_URL, changeOrigin: false },
+            "/cloud": { target: KVM_PROXY_URL, changeOrigin: false },
+            "/developer": { target: KVM_PROXY_URL, changeOrigin: false },
             // REST channel: forceHttp JSON-RPC (/api/rpc) and the MCP
             // management endpoints (/api/mcp/*). Without this the SPA
             // fallback answers with index.html instead of a 404.
-            "/api": KVM_PROXY_URL,
+            "/api": { target: KVM_PROXY_URL, changeOrigin: false },
             // MJPEG fallback stream; long-lived response, never buffered.
-            "/video": KVM_PROXY_URL,
+            "/video": { target: KVM_PROXY_URL, changeOrigin: false },
           }
         : undefined,
     },
