@@ -119,7 +119,7 @@ const cdnUpdateBaseURL = "https://cdn.picokvm.top/luckfox_picokvm_firmware/laste
 // itself stays fixed.
 const r2UpdateBaseURL = "https://picokvm.top/luckfox_picokvm_firmware/lastest/"
 
-var builtAppVersion = "0.1.6+dev"
+var builtAppVersion = "0.2.0+dev"
 
 const (
 	updateSourceGithub = "github"
